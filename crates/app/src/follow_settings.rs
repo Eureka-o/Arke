@@ -457,6 +457,45 @@ pub(crate) fn start_type_names(cx: &mut App) {
     .detach();
 }
 
+/// Applies background memory-tuning settings (#2157, #2158) on load and whenever they change.
+pub(crate) fn follow_background_tuning(
+    store: &gpui::Entity<settings::SettingsStore>,
+    cx: &mut App,
+) {
+    let mut applied: Option<(settings::MenuHostSpares, bool)> = None;
+    let apply = |spares: settings::MenuHostSpares, release_gpu: bool| {
+        #[cfg(windows)]
+        crate::shell_host::set_spares(spares.count());
+        let _ = spares;
+        platform::sys::set_release_gpu_on_idle(release_gpu);
+    };
+    cx.observe(store, move |store, cx| {
+        let store = store.read(cx);
+        if !store.loaded {
+            return;
+        }
+        let next = (
+            store.settings.menu_host_spares,
+            store.settings.release_gpu_on_idle,
+        );
+        if applied == Some(next) {
+            return;
+        }
+        applied = Some(next);
+        apply(next.0, next.1);
+    })
+    .detach();
+    let cur = store.read(cx);
+    if cur.loaded {
+        let next = (
+            cur.settings.menu_host_spares,
+            cur.settings.release_gpu_on_idle,
+        );
+        applied = Some(next);
+        apply(next.0, next.1);
+    }
+}
+
 /// Switches strings and the text locale to `locale`, repainting if either changed.
 fn apply_language(locale: &str, cx: &mut App) {
     // Text is laid out in the UI language's locale, so DirectWrite falls back to fonts of that

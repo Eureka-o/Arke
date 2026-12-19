@@ -554,6 +554,27 @@ pub(super) static ROWS: &[Row] = &[
     .windows()
     .holds(on_off!(keep_running)),
     Row::new(
+        (P::General, G::Startup, 40),
+        "menu-host-spares",
+        "settings.menu_host_spares",
+        startup::menu_host_spares,
+    )
+    .words(&["shell host", "spare", "memory", "handles", "context menu"])
+    .windows()
+    .holds(plain!(menu_host_spares, |s| label_of(
+        &startup::menu_host_spares_options(),
+        &s.menu_host_spares
+    ))),
+    Row::new(
+        (P::General, G::Startup, 50),
+        "release-gpu-on-idle",
+        "settings.release_gpu_on_idle",
+        startup::release_gpu_on_idle,
+    )
+    .words(&["gpu", "directx", "vram", "memory", "background"])
+    .windows()
+    .holds(on_off!(release_gpu_on_idle)),
+    Row::new(
         (P::General, G::Data, 10),
         "backup",
         "backup.title",

@@ -46,7 +46,7 @@ pub(crate) use vsync::*;
 pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
-pub use platform::WindowsPlatform;
+pub use platform::{WindowsPlatform, set_release_gpu_on_idle};
 // Arke: the adapter windows render with, for textures other processes share (`gpui::SharedTexture`).
 pub use directx_devices::adapter_luid;
 // Arke: the keys and the effect of drags from other programs (see `drop_effect.rs`).
