@@ -64,10 +64,6 @@ pub struct WindowsPlatform {
     /// Arke: `run` connected windowed but left the devices to `finish_attach`, which the first
     /// window, or the end of `on_finish_launching`, calls.
     attach_pending: Cell<bool>,
-    /// Set to stop the current `VSyncProvider` thread, which runs while windowed.
-    vsync_stop: RefCell<Option<Arc<AtomicBool>>>,
-    /// Arke: wakes the `VSyncProvider` thread when it sleeps because no window needs frames.
-    vsync_wake: Arc<VSyncWake>,
     // The below members will never change throughout the entire lifecycle of the app.
     /// Created with `headless()`: never windowed, and without a real text system.
     headless: bool,
@@ -109,9 +105,17 @@ pub(crate) struct WindowsPlatformState {
     /// thread; see [`DrawCoordinator`].
     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
     directx_devices: RefCell<Option<DirectXDevices>>,
+    /// Set to stop the current `VSyncProvider` thread, which runs while windowed.
+    vsync_stop: RefCell<Option<Arc<AtomicBool>>>,
+    /// Arke: wakes the `VSyncProvider` thread when it sleeps because no window needs frames.
+    vsync_wake: Arc<VSyncWake>,
     /// Arke: the last window closed and `IDLE_GPU_TIMER_ID` will give back the GPU memory it left
     /// (see `release_idle_gpu`); cleared when a window opens first.
     idle_gpu_release: Cell<bool>,
+    /// Arke: `IDLE_GPU_DETACH_TIMER_ID` is armed to drop the DirectX device after longer idle.
+    idle_gpu_detach: Cell<bool>,
+    /// Arke: the DirectX device was dropped while idle and will be recreated on next window open.
+    gpu_detached: Cell<bool>,
     low_power_mode_enabled: Cell<bool>,
 }
 
@@ -131,7 +135,7 @@ struct PlatformCallbacks {
 }
 
 impl WindowsPlatformState {
-    fn new(directx_devices: Option<DirectXDevices>) -> Self {
+    fn new(directx_devices: Option<DirectXDevices>, vsync_wake: Arc<VSyncWake>) -> Self {
         let callbacks = PlatformCallbacks::default();
         let jump_list = JumpList::new();
         let current_cursor = load_cursor(CursorStyle::Arrow);
@@ -143,7 +147,11 @@ impl WindowsPlatformState {
             cursor_visible: Arc::new(AtomicBool::new(true)),
             draw_coordinator: Rc::new(DrawCoordinator::new()),
             directx_devices: RefCell::new(directx_devices),
+            vsync_stop: RefCell::new(None),
+            vsync_wake,
             idle_gpu_release: Cell::new(false),
+            idle_gpu_detach: Cell::new(false),
+            gpu_detached: Cell::new(false),
             low_power_mode_enabled: Cell::new(false),
             menus: RefCell::new(Vec::new()),
         }
@@ -222,6 +230,7 @@ impl WindowsPlatform {
         };
         let raw_window_handles = Arc::new(RwLock::new(SmallVec::new()));
 
+        let vsync_wake = VSyncWake::new()?;
         register_platform_window_class();
         let mut context = PlatformWindowCreateContext {
             inner: None,
@@ -231,6 +240,7 @@ impl WindowsPlatform {
             main_receiver: Some(main_receiver),
             directx_devices: None,
             dispatcher: None,
+            vsync_wake: Some(vsync_wake),
         };
         // A hidden top-level window rather than a message-only one, since only
         // top-level windows receive system broadcasts such as `WM_DISPLAYCHANGE`
@@ -295,8 +305,6 @@ impl WindowsPlatform {
             initial_windowing: RefCell::new(None),
             pending_devices: RefCell::new(pending_devices),
             attach_pending: Cell::new(false),
-            vsync_stop: RefCell::new(None),
-            vsync_wake: VSyncWake::new()?,
             headless,
             icon,
             background_executor,
@@ -341,7 +349,7 @@ impl WindowsPlatform {
             directx_devices: self.inner.state.directx_devices.borrow().clone().unwrap(),
             invalidate_devices: self.invalidate_devices.clone(),
             draw_coordinator: self.inner.state.draw_coordinator.clone(),
-            vsync_wake: self.vsync_wake.clone(),
+            vsync_wake: self.inner.state.vsync_wake.clone(),
         }
     }
 
@@ -407,8 +415,10 @@ impl WindowsPlatform {
     }
 
     fn is_windowed(&self) -> bool {
-        // Arke: also while the devices are still being made (see `finish_attach`).
-        self.attach_pending.get() || self.inner.state.directx_devices.borrow().is_some()
+        // Arke: also while devices are still being made or were detached while idle.
+        self.attach_pending.get()
+            || self.inner.state.gpu_detached.get()
+            || self.inner.state.directx_devices.borrow().is_some()
     }
 
     /// Connects in the initial windowing mode, before the app finishes launching.
@@ -475,13 +485,20 @@ impl WindowsPlatform {
     fn detach_gpu(&self) {
         // Arke: devices still being made are dropped when they arrive.
         self.attach_pending.set(false);
+        self.inner.state.gpu_detached.set(false);
+        self.inner.state.idle_gpu_release.set(false);
+        self.inner.state.idle_gpu_detach.set(false);
+        unsafe {
+            let _ = KillTimer(Some(self.handle), IDLE_GPU_TIMER_ID);
+            let _ = KillTimer(Some(self.handle), IDLE_GPU_DETACH_TIMER_ID);
+        }
         self.pending_devices.borrow_mut().take();
-        if let Some(stop) = self.vsync_stop.borrow_mut().take() {
+        if let Some(stop) = self.inner.state.vsync_stop.borrow_mut().take() {
             // Not joined: the thread can be sending this thread a message. It exits after its
             // next vsync, and drops its reference to the devices then.
             stop.store(true, Ordering::Release);
             // Arke: with no window left it is asleep; wake it so it can exit.
-            self.vsync_wake.notify();
+            self.inner.state.vsync_wake.notify();
         }
         self.inner.state.directx_devices.borrow_mut().take();
     }
@@ -491,13 +508,13 @@ impl WindowsPlatform {
             return;
         };
         let stop = Arc::new(AtomicBool::new(false));
-        *self.vsync_stop.borrow_mut() = Some(stop.clone());
+        *self.inner.state.vsync_stop.borrow_mut() = Some(stop.clone());
         let mut directx_device = directx_devices;
         let platform_window: SafeHwnd = self.handle.into();
         let validation_number = self.inner.validation_number;
         let all_windows = Arc::downgrade(&self.raw_window_handles);
         let invalidate_devices = self.invalidate_devices.clone();
-        let vsync_wake = self.vsync_wake.clone();
+        let vsync_wake = self.inner.state.vsync_wake.clone();
 
         std::thread::Builder::new()
             .name("VSyncProvider".to_owned())
@@ -841,11 +858,17 @@ impl Platform for WindowsPlatform {
         }
         // Arke: the first window waits for the devices made on another thread.
         self.finish_attach();
-        // Arke: a window is coming, so the GPU memory the last one left stays (see
-        // `release_idle_gpu`). Before the window is made: a timer message pumped meanwhile must
-        // not unbind what its renderer sets up.
+        // Arke: cancel any pending idle trim/detach before creating a window.
         if self.inner.state.idle_gpu_release.replace(false) {
             unsafe { KillTimer(Some(self.handle), IDLE_GPU_TIMER_ID) }.log_err();
+        }
+        if self.inner.state.idle_gpu_detach.replace(false) {
+            unsafe { KillTimer(Some(self.handle), IDLE_GPU_DETACH_TIMER_ID) }.log_err();
+        }
+        if self.inner.state.gpu_detached.replace(false)
+            && self.inner.state.directx_devices.borrow().is_none()
+        {
+            self.attach_gpu()?;
         }
         // Arke: a popup is owned by the window it is anchored to.
         let popup_owner = match &options.kind {
@@ -1290,7 +1313,13 @@ impl Platform for WindowsPlatform {
 
 impl WindowsPlatformInner {
     fn new(context: &mut PlatformWindowCreateContext) -> Result<Rc<Self>> {
-        let state = WindowsPlatformState::new(context.directx_devices.take());
+        let state = WindowsPlatformState::new(
+            context.directx_devices.take(),
+            context
+                .vsync_wake
+                .take()
+                .context("Missing VSyncWake in PlatformWindowCreateContext")?,
+        );
         Ok(Rc::new(Self {
             state,
             raw_window_handles: context.raw_window_handles.clone(),
@@ -1354,8 +1383,9 @@ impl WindowsPlatformInner {
             | WM_GPUI_KEYBOARD_LAYOUT_CHANGED
             | WM_GPUI_DISPLAYS_CHANGED
             | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(handle, msg, wparam, lparam),
-            // Arke: see `release_idle_gpu`.
+            // Arke: see `release_idle_gpu` and `detach_idle_gpu`.
             WM_TIMER if wparam.0 == IDLE_GPU_TIMER_ID => self.release_idle_gpu(handle),
+            WM_TIMER if wparam.0 == IDLE_GPU_DETACH_TIMER_ID => self.detach_idle_gpu(handle),
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
             WM_DISPLAYCHANGE => self.handle_display_change(handle),
             WM_QUERYENDSESSION => Some(1),
@@ -1447,6 +1477,9 @@ impl WindowsPlatformInner {
         if self.state.directx_devices.borrow().is_none() {
             return;
         }
+        if self.state.idle_gpu_detach.replace(false) {
+            unsafe { KillTimer(Some(handle), IDLE_GPU_DETACH_TIMER_ID) }.log_err();
+        }
         self.state.idle_gpu_release.set(true);
         if unsafe { SetTimer(Some(handle), IDLE_GPU_TIMER_ID, IDLE_GPU_DELAY_MS, None) } == 0 {
             self.state.idle_gpu_release.set(false);
@@ -1459,9 +1492,9 @@ impl WindowsPlatformInner {
 
     /// Arke: no window has been open for [`IDLE_GPU_DELAY_MS`]: frees what the driver still holds
     /// for the closed ones (their swap chains, atlas textures and buffers, and the driver's own
-    /// buffers), keeping the device, which takes 0.2–0.6 s to make again
-    /// ([`DirectXDevices::release_idle_memory`]). Upstream keeps it all until the next window
-    /// draws: with nothing drawing, Direct3D never flushes the objects released meanwhile.
+    /// buffers), keeping the device, which takes ~0.1–0.6 s to make again
+    /// ([`DirectXDevices::release_idle_memory`]). When `set_release_gpu_on_idle(true)` is active,
+    /// arms [`IDLE_GPU_DETACH_TIMER_ID`] to drop the DirectX device after longer idle.
     fn release_idle_gpu(&self, handle: HWND) -> Option<isize> {
         unsafe { KillTimer(Some(handle), IDLE_GPU_TIMER_ID) }.log_err();
         // A window opened meanwhile, or this message was already queued when it did.
@@ -1479,10 +1512,61 @@ impl WindowsPlatformInner {
             let started = std::time::Instant::now();
             devices.release_idle_memory();
             log::info!(
-                "no window open: GPU memory released in {:.1} ms",
+                "no window open: GPU idle trim finished in {:.1} ms",
                 started.elapsed().as_secs_f64() * 1000.0
             );
         }
+        if RELEASE_GPU_ON_IDLE.load(Ordering::Acquire)
+            && self.state.directx_devices.borrow().is_some()
+        {
+            self.state.idle_gpu_detach.set(true);
+            if unsafe {
+                SetTimer(
+                    Some(handle),
+                    IDLE_GPU_DETACH_TIMER_ID,
+                    IDLE_GPU_DETACH_DELAY_MS,
+                    None,
+                )
+            } == 0
+            {
+                self.state.idle_gpu_detach.set(false);
+                log::debug!(
+                    "no timer to detach GPU device: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
+        }
+        Some(0)
+    }
+
+    /// Drops the DirectX device after prolonged idle with no open windows (#2158), so driver
+    /// committed GPU memory pools can return to the OS. Reopening a window recreates the device.
+    fn detach_idle_gpu(&self, handle: HWND) -> Option<isize> {
+        unsafe { KillTimer(Some(handle), IDLE_GPU_DETACH_TIMER_ID) }.log_err();
+        if !self.state.idle_gpu_detach.replace(false) {
+            return Some(0);
+        }
+        if !RELEASE_GPU_ON_IDLE.load(Ordering::Acquire) {
+            return Some(0);
+        }
+        let no_window = self
+            .raw_window_handles
+            .upgrade()
+            .is_some_and(|windows| windows.read().is_empty());
+        if !no_window || self.state.directx_devices.borrow().is_none() {
+            return Some(0);
+        }
+        let started = std::time::Instant::now();
+        if let Some(stop) = self.state.vsync_stop.borrow_mut().take() {
+            stop.store(true, Ordering::Release);
+            self.state.vsync_wake.notify();
+        }
+        self.state.gpu_detached.set(true);
+        self.state.directx_devices.borrow_mut().take();
+        log::info!(
+            "no window open: DirectX device released in {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
         Some(0)
     }
 
@@ -1650,9 +1734,9 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
 
 impl Drop for WindowsPlatform {
     fn drop(&mut self) {
-        if let Some(stop) = self.vsync_stop.borrow_mut().take() {
+        if let Some(stop) = self.inner.state.vsync_stop.borrow_mut().take() {
             stop.store(true, Ordering::Release);
-            self.vsync_wake.notify();
+            self.inner.state.vsync_wake.notify();
         }
         unsafe {
             if let Some(notification) = self.suspend_resume_notification.borrow_mut().take() {
@@ -1698,6 +1782,7 @@ struct PlatformWindowCreateContext {
     main_receiver: Option<PriorityQueueReceiver<RunnableVariant>>,
     directx_devices: Option<DirectXDevices>,
     dispatcher: Option<Arc<WindowsDispatcher>>,
+    vsync_wake: Option<Arc<VSyncWake>>,
 }
 
 fn has_package_identity() -> bool {
@@ -2015,10 +2100,21 @@ fn handle_gpu_device_lost(
     Ok(())
 }
 
-/// Arke: the platform window's timer for `WindowsPlatformInner::release_idle_gpu` (its only one).
+/// Arke: the platform window's timer for `WindowsPlatformInner::release_idle_gpu`.
 const IDLE_GPU_TIMER_ID: usize = 1;
-/// Arke: how long after the last window closes its GPU memory is given back.
+/// Arke: how long after the last window closes its GPU memory is trimmed.
 const IDLE_GPU_DELAY_MS: u32 = 2000;
+/// Secondary idle timer to fully release the DirectX device (#2158).
+const IDLE_GPU_DETACH_TIMER_ID: usize = 2;
+/// How long after the idle trim (with zero windows open) to drop the DirectX device.
+const IDLE_GPU_DETACH_DELAY_MS: u32 = 30_000;
+/// Controls whether the DirectX device is released after prolonged no-window idle.
+static RELEASE_GPU_ON_IDLE: AtomicBool = AtomicBool::new(false);
+
+/// Enables or disables releasing the DirectX device after 30 s of idle with no open windows.
+pub fn set_release_gpu_on_idle(enabled: bool) {
+    RELEASE_GPU_ON_IDLE.store(enabled, Ordering::Release);
+}
 
 const PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!("Zed::PlatformWindow");
 

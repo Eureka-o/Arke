@@ -197,9 +197,9 @@ use crate::child_hosts::{
 use crate::cli::{Args, BenchArg, edit_label, parse_args, text_args};
 use crate::explorer::Services;
 use crate::follow_settings::{
-    follow_autostart_setting, follow_drive_removals, follow_jump_list, follow_language_setting,
-    follow_menu_learning, follow_pin_identity, follow_start_menu_setting, follow_takeover_setting,
-    follow_update_route, follow_win_e_hook, start_type_names,
+    follow_autostart_setting, follow_background_tuning, follow_drive_removals, follow_jump_list,
+    follow_language_setting, follow_menu_learning, follow_pin_identity, follow_start_menu_setting,
+    follow_takeover_setting, follow_update_route, follow_win_e_hook, start_type_names,
 };
 use crate::instance::{OpenRequest, Page, Request};
 use crate::open_request::{
@@ -615,6 +615,7 @@ fn app_main(mut args: Args) {
         let api_queue = start_api(cx, &services);
         if bench.is_none() {
             follow_drive_removals(cx, &services);
+            follow_background_tuning(&store, cx);
         }
         if resident && bench.is_none() {
             install_tray(cx, &services, &store);

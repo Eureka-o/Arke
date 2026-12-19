@@ -703,6 +703,29 @@ pub(crate) enum NavScope {
     WithinTab,
 }
 
+/// How many background `--shell-host` processes stay warm for Windows context menus (#2157).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MenuHostSpares {
+    /// Start on demand only when opening a context menu.
+    Off,
+    /// Keep one warm standby host; do not pre-start a spare replacement.
+    One,
+    /// Keep both a standby host and a spare replacement (default).
+    #[default]
+    Two,
+}
+
+impl MenuHostSpares {
+    pub(crate) const fn count(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::One => 1,
+            Self::Two => 2,
+        }
+    }
+}
+
 /// Default sort column.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1153,6 +1176,10 @@ pub(crate) struct Settings {
     pub(crate) remember_folder_views: bool,
     /// Keep running in the background after the last window closes, for faster reopening.
     pub(crate) keep_running: bool,
+    /// How many background `--shell-host` processes stay warm for Windows context menus (#2157).
+    pub(crate) menu_host_spares: MenuHostSpares,
+    /// Release the DirectX device 30 s after the idle GPU trim with no windows open (#2158).
+    pub(crate) release_gpu_on_idle: bool,
     /// Show folders opened from anywhere in Arke instead of File Explorer (`platform/src/windows/takeover.rs`).
     /// Only while Arke runs in the background; needs `keep_running`.
     pub(crate) open_folders_in_arke: bool,
@@ -1455,6 +1482,8 @@ impl Default for Settings {
             default_icon_size: IconSize::default(),
             remember_folder_views: true,
             keep_running: true,
+            menu_host_spares: MenuHostSpares::default(),
+            release_gpu_on_idle: false,
             open_folders_in_arke: false,
             win_e_opens_arke: false,
             single_window: true,

@@ -1,0 +1,78 @@
+name: Build Patched Arke x64
+
+on:
+  push:
+    branches:
+      - "local/**"
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Cargo build profile (release-fast or release)
+        required: false
+        default: release-fast
+        type: choice
+        options:
+          - release-fast
+          - release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-x64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: arke-patched-x64
+
+      - name: Locate fxc.exe
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "fxc.exe" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match "\\x64\\" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if ($fxc) {
+            Write-Host "Found fxc.exe: $fxc"
+            "GPUI_FXC_PATH=$fxc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          } else {
+            Write-Warning "fxc.exe not found under Windows Kits 10"
+          }
+
+      - name: Build patched arke.exe
+        shell: pwsh
+        env:
+          ARKE_RELEASES_REPO: ""
+          ARKE_CHANNEL: "dev"
+          ARKE_VERSION: "0.14.1-rc.1-local"
+        run: |
+          $profile = "${{ inputs.profile }}"
+          if (-not $profile) { $profile = "release-fast" }
+          Write-Host "Building with profile: $profile"
+          cargo build --locked --profile $profile --target x86_64-pc-windows-msvc --bin arke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = "target\x86_64-pc-windows-msvc\$profile\arke.exe"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $exe "dist\arke.exe" -Force
+          $h = (Get-FileHash -Algorithm SHA256 -Path "dist\arke.exe").Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllLines("$PWD\dist\SHA256SUMS.txt", @("$h  arke.exe"), [System.Text.UTF8Encoding]::new($false))
+          Get-Item dist\arke.exe, dist\SHA256SUMS.txt | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arke-patched-win-x64
+          path: |
+            dist/arke.exe
+            dist/SHA256SUMS.txt
