@@ -6,7 +6,7 @@ use std::{
     rc::{Rc, Weak},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
 
@@ -1480,8 +1480,17 @@ impl WindowsPlatformInner {
         if self.state.idle_gpu_detach.replace(false) {
             unsafe { KillTimer(Some(handle), IDLE_GPU_DETACH_TIMER_ID) }.log_err();
         }
+        let delay_ms = if RELEASE_GPU_ON_IDLE.load(Ordering::Acquire)
+            && RELEASE_GPU_DELAY_MS.load(Ordering::Acquire) == 0
+        {
+            // Win32 clamps 0 to USER_TIMER_MINIMUM (10 ms); WM_TIMER still waits for posted close
+            // tasks to finish before trimming and dropping the device.
+            0
+        } else {
+            IDLE_GPU_DELAY_MS
+        };
         self.state.idle_gpu_release.set(true);
-        if unsafe { SetTimer(Some(handle), IDLE_GPU_TIMER_ID, IDLE_GPU_DELAY_MS, None) } == 0 {
+        if unsafe { SetTimer(Some(handle), IDLE_GPU_TIMER_ID, delay_ms, None) } == 0 {
             self.state.idle_gpu_release.set(false);
             log::debug!(
                 "no timer to release GPU memory: {}",
@@ -1490,11 +1499,12 @@ impl WindowsPlatformInner {
         }
     }
 
-    /// Arke: no window has been open for [`IDLE_GPU_DELAY_MS`]: frees what the driver still holds
+    /// Arke: no window has been open for the trim wait: frees what the driver still holds
     /// for the closed ones (their swap chains, atlas textures and buffers, and the driver's own
     /// buffers), keeping the device, which takes ~0.1–0.6 s to make again
-    /// ([`DirectXDevices::release_idle_memory`]). When `set_release_gpu_on_idle(true)` is active,
-    /// arms [`IDLE_GPU_DETACH_TIMER_ID`] to drop the DirectX device after longer idle.
+    /// ([`DirectXDevices::release_idle_memory`]). When `set_release_gpu_on_idle(true, delay_ms)`
+    /// is active, either drops the DirectX device right here (`delay_ms <= IDLE_GPU_DELAY_MS`,
+    /// merging both steps into one timer) or arms [`IDLE_GPU_DETACH_TIMER_ID`] for the rest.
     fn release_idle_gpu(&self, handle: HWND) -> Option<isize> {
         unsafe { KillTimer(Some(handle), IDLE_GPU_TIMER_ID) }.log_err();
         // A window opened meanwhile, or this message was already queued when it did.
@@ -1519,21 +1529,20 @@ impl WindowsPlatformInner {
         if RELEASE_GPU_ON_IDLE.load(Ordering::Acquire)
             && self.state.directx_devices.borrow().is_some()
         {
-            self.state.idle_gpu_detach.set(true);
-            if unsafe {
-                SetTimer(
-                    Some(handle),
-                    IDLE_GPU_DETACH_TIMER_ID,
-                    IDLE_GPU_DETACH_DELAY_MS,
-                    None,
-                )
-            } == 0
-            {
-                self.state.idle_gpu_detach.set(false);
-                log::debug!(
-                    "no timer to detach GPU device: {}",
-                    std::io::Error::last_os_error()
-                );
+            let target_delay = RELEASE_GPU_DELAY_MS.load(Ordering::Acquire);
+            if target_delay <= IDLE_GPU_DELAY_MS {
+                self.drop_idle_gpu_device();
+            } else {
+                let extra_ms = target_delay - IDLE_GPU_DELAY_MS;
+                self.state.idle_gpu_detach.set(true);
+                if unsafe { SetTimer(Some(handle), IDLE_GPU_DETACH_TIMER_ID, extra_ms, None) } == 0
+                {
+                    self.state.idle_gpu_detach.set(false);
+                    log::debug!(
+                        "no timer to detach GPU device: {}",
+                        std::io::Error::last_os_error()
+                    );
+                }
             }
         }
         Some(0)
@@ -1556,6 +1565,11 @@ impl WindowsPlatformInner {
         if !no_window || self.state.directx_devices.borrow().is_none() {
             return Some(0);
         }
+        self.drop_idle_gpu_device();
+        Some(0)
+    }
+
+    fn drop_idle_gpu_device(&self) {
         let started = std::time::Instant::now();
         if let Some(stop) = self.state.vsync_stop.borrow_mut().take() {
             stop.store(true, Ordering::Release);
@@ -1567,7 +1581,6 @@ impl WindowsPlatformInner {
             "no window open: DirectX device released in {:.1} ms",
             started.elapsed().as_secs_f64() * 1000.0
         );
-        Some(0)
     }
 
     fn close_one_window(&self, target_window: HWND) -> bool {
@@ -2104,15 +2117,18 @@ fn handle_gpu_device_lost(
 const IDLE_GPU_TIMER_ID: usize = 1;
 /// Arke: how long after the last window closes its GPU memory is trimmed.
 const IDLE_GPU_DELAY_MS: u32 = 2000;
-/// Secondary idle timer to fully release the DirectX device (#2158).
+/// Secondary idle timer to fully release the DirectX device (#2158) when delay > 2 s.
 const IDLE_GPU_DETACH_TIMER_ID: usize = 2;
-/// How long after the idle trim (with zero windows open) to drop the DirectX device.
-const IDLE_GPU_DETACH_DELAY_MS: u32 = 30_000;
-/// Controls whether the DirectX device is released after prolonged no-window idle.
+/// Controls whether the DirectX device is released after no-window idle.
 static RELEASE_GPU_ON_IDLE: AtomicBool = AtomicBool::new(false);
+/// Total wait (ms) from closing the last window before releasing the DirectX device.
+static RELEASE_GPU_DELAY_MS: AtomicU32 = AtomicU32::new(IDLE_GPU_DELAY_MS);
 
-/// Enables or disables releasing the DirectX device after 30 s of idle with no open windows.
-pub fn set_release_gpu_on_idle(enabled: bool) {
+/// Enables or disables releasing the DirectX device when no window is open, using `delay_ms`
+/// total from the last window closing (`0` releases on the next timer tick, `<= 2000` merges
+/// with the idle GPU trim, `> 2000` schedules a secondary timer for the remaining wait).
+pub fn set_release_gpu_on_idle(enabled: bool, delay_ms: u32) {
+    RELEASE_GPU_DELAY_MS.store(delay_ms, Ordering::Release);
     RELEASE_GPU_ON_IDLE.store(enabled, Ordering::Release);
 }
 

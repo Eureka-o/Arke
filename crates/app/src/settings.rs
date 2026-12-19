@@ -726,6 +726,29 @@ impl MenuHostSpares {
     }
 }
 
+/// Delay after closing the last window before releasing the DirectX device (#2158).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReleaseGpuDelay {
+    /// Release on the next timer tick after close tasks drain (no extra wait).
+    Immediate,
+    /// Release together with the existing 2 s idle GPU trim (default).
+    #[default]
+    Merged,
+    /// Wait 30 s total after closing the last window (28 s after the 2 s trim).
+    Delayed,
+}
+
+impl ReleaseGpuDelay {
+    pub(crate) const fn delay_ms(self) -> u32 {
+        match self {
+            Self::Immediate => 0,
+            Self::Merged => 2_000,
+            Self::Delayed => 30_000,
+        }
+    }
+}
+
 /// Default sort column.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1178,8 +1201,10 @@ pub(crate) struct Settings {
     pub(crate) keep_running: bool,
     /// How many background `--shell-host` processes stay warm for Windows context menus (#2157).
     pub(crate) menu_host_spares: MenuHostSpares,
-    /// Release the DirectX device 30 s after the idle GPU trim with no windows open (#2158).
+    /// Release the DirectX device when no window is open (#2158).
     pub(crate) release_gpu_on_idle: bool,
+    /// Delay after closing the last window before releasing the DirectX device (#2158).
+    pub(crate) release_gpu_delay: ReleaseGpuDelay,
     /// Show folders opened from anywhere in Arke instead of File Explorer (`platform/src/windows/takeover.rs`).
     /// Only while Arke runs in the background; needs `keep_running`.
     pub(crate) open_folders_in_arke: bool,
@@ -1484,6 +1509,7 @@ impl Default for Settings {
             keep_running: true,
             menu_host_spares: MenuHostSpares::default(),
             release_gpu_on_idle: false,
+            release_gpu_delay: ReleaseGpuDelay::default(),
             open_folders_in_arke: false,
             win_e_opens_arke: false,
             single_window: true,

@@ -575,6 +575,19 @@ pub(super) static ROWS: &[Row] = &[
     .windows()
     .holds(on_off!(release_gpu_on_idle)),
     Row::new(
+        (P::General, G::Startup, 55),
+        "release-gpu-delay",
+        "settings.release_gpu_delay",
+        startup::release_gpu_delay,
+    )
+    .sub()
+    .words(&["gpu", "directx", "vram", "delay", "timer", "idle"])
+    .windows()
+    .holds(plain!(release_gpu_delay, |s| label_of(
+        &startup::release_gpu_delay_options(),
+        &s.release_gpu_delay
+    ))),
+    Row::new(
         (P::General, G::Data, 10),
         "backup",
         "backup.title",
