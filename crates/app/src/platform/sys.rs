@@ -99,7 +99,7 @@ pub(crate) use gpui_windows::set_copydata_handler as serve_window_requests;
 #[cfg(windows)]
 pub(crate) use gpui_windows::set_release_gpu_on_idle;
 #[cfg(not(windows))]
-pub(crate) fn set_release_gpu_on_idle(_enabled: bool) {}
+pub(crate) fn set_release_gpu_on_idle(_enabled: bool, _delay_ms: u32) {}
 // Whether each of Arke's windows is on the virtual desktop in use, so a request from outside reuses
 // only a window there (#664; where there are no virtual desktops, every window is)
 #[cfg(not(windows))]

@@ -11,7 +11,7 @@ use rust_i18n::t;
 use super::rows::{card, choice, needs, sub_row, sub_row_with, switch};
 use super::{Page, SettingsPanel};
 use crate::assets::Icon;
-use crate::settings::{MenuHostSpares, Settings, StartLocation};
+use crate::settings::{MenuHostSpares, ReleaseGpuDelay, Settings, StartLocation};
 
 /// The locale keys of the start at login row and the application menu row: each system's own
 /// words ("Windows sign-in" and "Start menu" are not what Linux calls them).
@@ -110,6 +110,37 @@ pub(super) fn release_gpu_on_idle(p: &Page<'_>, _: &mut Context<SettingsPanel>) 
         switch("release-gpu-on-idle", p.s.release_gpu_on_idle, |st| {
             st.release_gpu_on_idle = !st.release_gpu_on_idle;
         }),
+    )
+}
+
+pub(super) fn release_gpu_delay_options() -> Vec<(ReleaseGpuDelay, Cow<'static, str>)> {
+    vec![
+        (
+            ReleaseGpuDelay::Immediate,
+            t!("settings.release_gpu_delay_immediate"),
+        ),
+        (ReleaseGpuDelay::Merged, t!("settings.release_gpu_delay_2s")),
+        (
+            ReleaseGpuDelay::Delayed,
+            t!("settings.release_gpu_delay_30s"),
+        ),
+    ]
+}
+
+pub(super) fn release_gpu_delay(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    needs(
+        p.s.release_gpu_on_idle,
+        sub_row_with(
+            t!("settings.release_gpu_delay"),
+            Some(t!("settings.release_gpu_delay_desc")),
+            choice(
+                "release-gpu-delay",
+                &release_gpu_delay_options(),
+                p.s.release_gpu_delay,
+                |st, v| st.release_gpu_delay = v,
+                p.ui,
+            ),
+        ),
     )
 }
 
