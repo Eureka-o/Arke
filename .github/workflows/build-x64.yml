@@ -56,7 +56,7 @@ jobs:
         env:
           ARKE_RELEASES_REPO: ""
           ARKE_CHANNEL: "dev"
-          ARKE_VERSION: "0.14.1-rc.1-local"
+          ARKE_VERSION: "0.14.1-local"
         run: |
           $profile = "${{ inputs.profile }}"
           if (-not $profile) { $profile = "release-fast" }
