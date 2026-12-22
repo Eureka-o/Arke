@@ -1,0 +1,148 @@
+name: Build Patched Arke x64
+
+on:
+  push:
+    branches:
+      - "local/**"
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Cargo build profile (release-fast or release)
+        required: false
+        default: release-fast
+        type: choice
+        options:
+          - release-fast
+          - release
+      version:
+        description: Version string used for ARKE_VERSION and Release tag (v<version>)
+        required: false
+        default: 0.14.2-local
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-x64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      DEFAULT_VERSION: "0.14.2-local"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve build settings
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PROFILE: ${{ inputs.profile }}
+        run: |
+          $version = if ($env:INPUT_VERSION) { $env:INPUT_VERSION } else { $env:DEFAULT_VERSION }
+          $profile = if ($env:INPUT_PROFILE) { $env:INPUT_PROFILE } else { "release-fast" }
+          "BUILD_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "BUILD_PROFILE=$profile" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Version: $version | Profile: $profile"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: arke-patched-x64
+
+      - name: Locate fxc.exe
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "fxc.exe" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match "\\x64\\" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if ($fxc) {
+            Write-Host "Found fxc.exe: $fxc"
+            "GPUI_FXC_PATH=$fxc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          } else {
+            Write-Warning "fxc.exe not found under Windows Kits 10"
+          }
+
+      - name: Build patched arke.exe
+        shell: pwsh
+        env:
+          ARKE_RELEASES_REPO: ""
+          ARKE_CHANNEL: "dev"
+          ARKE_VERSION: ${{ env.BUILD_VERSION }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked --profile $env:BUILD_PROFILE --target x86_64-pc-windows-msvc --bin arke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = "target\x86_64-pc-windows-msvc\$env:BUILD_PROFILE\arke.exe"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $exe "dist\arke.exe" -Force
+          $exeHash = (Get-FileHash -Algorithm SHA256 -Path "dist\arke.exe").Hash.ToLowerInvariant()
+          "EXE_SHA256=$exeHash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Built dist\arke.exe SHA-256: $exeHash"
+
+      - name: Install Inno Setup
+        uses: ./.github/actions/install-inno-setup
+
+      - name: Package official-style setup installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:BUILD_VERSION
+          $sourceExe = Join-Path $PWD "dist\arke.exe"
+          $outDir = Join-Path $PWD "dist"
+          $setupName = "arke-$version-setup.exe"
+          $setupPath = Join-Path $outDir $setupName
+          & $env:ISCC "/DAppVersion=$version" "/DArch=x64" "/DSourceExe=$sourceExe" "/O$outDir" "installer\arke.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath $setupPath)) { throw "$setupPath not produced" }
+          $setupHash = (Get-FileHash -Algorithm SHA256 -Path $setupPath).Hash.ToLowerInvariant()
+          $setupSize = (Get-Item -LiteralPath $setupPath).Length
+          "SETUP_NAME=$setupName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SETUP_PATH=$setupPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SETUP_SHA256=$setupHash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SETUP_SIZE=$setupSize" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Built $setupName ($setupSize bytes), SHA-256: $setupHash"
+
+      - name: Publish setup installer to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:BUILD_VERSION
+          $tag = "v$version"
+          $notes = @(
+            "Patched Windows x64 installer built with the official Inno Setup script (``installer/arke.iss``, Inno Setup 6.7.4 + Simplified/Traditional Chinese & Vietnamese language packs).",
+            "",
+            "- Based on Arke ``v0.14.2`` (including the upstream ``#2419`` window size/position restore fix and ``#966``/``#2157`` away-mode resource release).",
+            "- Adds configurable ``#2157`` (``menu_host_spares``: 0/1/2 standby context menu hosts) and ``#2158`` (``release_gpu_on_idle`` / ``release_gpu_delay``: 0s / 2s / 30s while present).",
+            "- Built from commit ``${{ github.sha }}`` (profile ``$env:BUILD_PROFILE``).",
+            "- ``$env:SETUP_NAME``: ``$env:SETUP_SIZE`` bytes",
+            "- Setup SHA-256: ``$env:SETUP_SHA256``",
+            "- Inner ``arke.exe`` SHA-256: ``$env:EXE_SHA256``"
+          ) -join "`n"
+          $notesPath = Join-Path $PWD "release-notes.md"
+          [System.IO.File]::WriteAllText($notesPath, $notes, [System.Text.UTF8Encoding]::new($false))
+
+          $prev = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          gh release view $tag --repo "${{ github.repository }}" *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prev
+          if ($exists) {
+            gh release upload $tag $env:SETUP_PATH --repo "${{ github.repository }}" --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit $tag --repo "${{ github.repository }}" --title "Arke $version" --notes-file $notesPath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release create $tag $env:SETUP_PATH --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Arke $version" --notes-file $notesPath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Write-Host "Published Release $tag with $env:SETUP_NAME"
