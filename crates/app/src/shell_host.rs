@@ -1312,6 +1312,8 @@ static HOST: Mutex<Option<Host>> = Mutex::new(None);
 static NEXT: Mutex<Option<Host>> = Mutex::new(None);
 /// A spare is on its way.
 static SPARE_STARTING: AtomicBool = AtomicBool::new(false);
+/// Max warm shell-host processes: 0 = on-demand, 1 = HOST only, 2 = HOST + NEXT (#2157).
+static MAX_SPARES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
 /// A spare starts this long after the menu read that asks for one, out of its way.
 const SPARE_AFTER: Duration = Duration::from_secs(3);
 /// The host last replaced, kept [`RETIRED_LINGER`] for menus it still holds.
@@ -1600,30 +1602,50 @@ fn recycle_if_due() {
     }
 }
 
+/// Configures how many warm menu-host processes are kept (0 = on-demand, 1 = HOST only, 2 = HOST + NEXT).
+pub(crate) fn set_spares(count: u8) {
+    let clamped = count.min(2);
+    MAX_SPARES.store(clamped, Ordering::Release);
+    if clamped < 2 {
+        drop(NEXT.lock().take());
+    }
+    if clamped == 0 {
+        drop(HOST.lock().take());
+    }
+}
+
 /// Starts a spare in the background, [`SPARE_AFTER`] from now, unless one is there or on its way.
 fn ensure_spare() {
-    if away::closed() || NEXT.lock().is_some() || SPARE_STARTING.swap(true, Ordering::AcqRel) {
+    if MAX_SPARES.load(Ordering::Acquire) < 2
+        || away::closed()
+        || NEXT.lock().is_some()
+        || SPARE_STARTING.swap(true, Ordering::AcqRel)
+    {
         return;
     }
     let started = std::thread::Builder::new()
         .name("shell-host-spare".into())
         .spawn(|| {
             std::thread::sleep(SPARE_AFTER);
-            match spawn_host(true) {
-                Ok(mut host) => {
-                    // The user went away while it started: it ends with the others.
-                    if away::closed() {
-                        host.kill();
-                        SPARE_STARTING.store(false, Ordering::Release);
-                        return;
+            if MAX_SPARES.load(Ordering::Acquire) >= 2 && !away::closed() {
+                match spawn_host(true) {
+                    Ok(mut host) => {
+                        // The user went away or spares were lowered while it started: end it.
+                        if away::closed() || MAX_SPARES.load(Ordering::Acquire) < 2 {
+                            host.kill();
+                            SPARE_STARTING.store(false, Ordering::Release);
+                            return;
+                        }
+                        let mut next = NEXT.lock();
+                        if MAX_SPARES.load(Ordering::Acquire) >= 2 && next.is_none() {
+                            *next = Some(host);
+                        } else {
+                            host.kill();
+                        }
                     }
-                    let mut next = NEXT.lock();
-                    if next.is_none() {
-                        *next = Some(host);
+                    Err(e) => {
+                        log::warn!("spare menu host failed to start: {e} (code {})", e.code());
                     }
-                }
-                Err(e) => {
-                    log::warn!("spare menu host failed to start: {e} (code {})", e.code());
                 }
             }
             SPARE_STARTING.store(false, Ordering::Release);
@@ -1877,8 +1899,8 @@ fn learn_slow_submenus(known: &mut Vec<String>, timing: &ReadTiming) -> Vec<Stri
 /// Starts the standby host, which warms up with what was learned of this PC's menus, also before
 /// Arke was started. Call from a background thread.
 pub(crate) fn prewarm() {
-    // Not while the user is away with no window: it starts again as they come back.
-    if !isolated() || away::closed() {
+    // Not while the user is away with no window, or when standby hosts are turned off (#2157).
+    if !isolated() || away::closed() || MAX_SPARES.load(Ordering::Acquire) == 0 {
         return;
     }
     learned::load();

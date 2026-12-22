@@ -6,7 +6,7 @@ use std::{
     rc::{Rc, Weak},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize, Ordering},
     },
     // Arke: for letting the GPU devices go with no window (`GpuWanted`).
     time::Instant,
@@ -126,6 +126,8 @@ pub(crate) struct WindowsPlatformState {
     /// Arke: what the closed windows left on the GPU was given back since the last window opened
     /// (see `release_gpu_if_idle`).
     gpu_memory_released: Cell<bool>,
+    /// Arke: `IDLE_GPU_DETACH_TIMER_ID` is armed to drop the DirectX devices while present (#2158).
+    idle_gpu_detach: Cell<bool>,
     /// Arke: whether the user is away, as the session, the display and sleep last said.
     presence: Cell<Presence>,
     /// Arke: the session and display notifications `presence` follows are registered (see
@@ -195,6 +197,7 @@ impl WindowsPlatformState {
             attach_pending: Cell::new(false),
             vsync_stop: RefCell::new(None),
             gpu_memory_released: Cell::new(false),
+            idle_gpu_detach: Cell::new(false),
             presence: Cell::new(Presence::default()),
             presence_watched: Cell::new(false),
             display_notification: RefCell::new(None),
@@ -595,6 +598,9 @@ impl WindowsPlatform {
 
     /// Stops vsync and releases the DirectX devices. No window may be open.
     fn detach_gpu(&self) {
+        if self.inner.state.idle_gpu_detach.replace(false) {
+            unsafe { KillTimer(Some(self.handle), IDLE_GPU_DETACH_TIMER_ID) }.log_err();
+        }
         self.inner.state.detach_gpu();
         // Arke: headless now, so nothing is to be made again for a window.
         GpuWanted::forget();
@@ -1008,6 +1014,9 @@ impl Platform for WindowsPlatform {
         // handled meanwhile doesn't let go of what its renderer is made with.
         GpuWanted::not_idle();
         self.inner.state.gpu_memory_released.set(false);
+        if self.inner.state.idle_gpu_detach.replace(false) {
+            unsafe { KillTimer(Some(self.handle), IDLE_GPU_DETACH_TIMER_ID) }.log_err();
+        }
         // Arke: the first window, or the first after the devices were let go, waits for the
         // devices made on another thread.
         self.finish_attach();
@@ -1520,6 +1529,7 @@ impl WindowsPlatformInner {
             | WM_GPUI_DISPLAYS_CHANGED
             | WM_GPUI_GPU_DEVICE_LOST
             | WM_GPUI_RELEASE_GPU => self.handle_gpui_events(handle, msg, wparam, lparam),
+            WM_TIMER if wparam.0 == IDLE_GPU_DETACH_TIMER_ID => self.detach_idle_gpu(handle),
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
             // Arke: see `watch_presence`.
             WM_WTSSESSION_CHANGE => self.handle_session_change(wparam),
@@ -1642,20 +1652,7 @@ impl WindowsPlatformInner {
         match GpuWanted::let_go() {
             LetGo::Already => true,
             LetGo::Now(why) => {
-                let started = Instant::now();
-                // What the last frames left bound goes with the devices.
-                if let Some(devices) = self.state.directx_devices.borrow().as_ref() {
-                    devices.release_idle_memory();
-                }
-                self.state.detach_gpu();
-                // Still windowed: the next window makes them again.
-                self.state.attach_pending.set(true);
-                self.state.gpu_memory_released.set(false);
-                log::info!(
-                    "user away ({why}), no window open and none needed: GPU devices let go in \
-                     {:.1} ms",
-                    started.elapsed().as_secs_f64() * 1000.0
-                );
+                self.drop_gpu_devices(why);
                 true
             }
             LetGo::Keep => {
@@ -1670,9 +1667,70 @@ impl WindowsPlatformInner {
                         started.elapsed().as_secs_f64() * 1000.0
                     );
                 }
+                if GpuWanted::is_idle()
+                    && RELEASE_GPU_ON_IDLE.load(Ordering::Acquire)
+                    && self.state.directx_devices.borrow().is_some()
+                {
+                    let delay_ms = RELEASE_GPU_DELAY_MS.load(Ordering::Acquire);
+                    if delay_ms > 0 && !self.state.idle_gpu_detach.get() {
+                        let hwnd = self.dispatcher.platform_window_handle.as_raw();
+                        self.state.idle_gpu_detach.set(true);
+                        if unsafe {
+                            SetTimer(Some(hwnd), IDLE_GPU_DETACH_TIMER_ID, delay_ms, None)
+                        } == 0
+                        {
+                            self.state.idle_gpu_detach.set(false);
+                            log::debug!(
+                                "no timer to detach GPU devices while idle: {}",
+                                std::io::Error::last_os_error()
+                            );
+                        }
+                    }
+                }
                 false
             }
         }
+    }
+
+    fn drop_gpu_devices(&self, why: &str) {
+        if self.state.idle_gpu_detach.replace(false) {
+            let hwnd = self.dispatcher.platform_window_handle.as_raw();
+            unsafe { KillTimer(Some(hwnd), IDLE_GPU_DETACH_TIMER_ID) }.log_err();
+        }
+        let started = Instant::now();
+        // What the last frames left bound goes with the devices.
+        if let Some(devices) = self.state.directx_devices.borrow().as_ref() {
+            devices.release_idle_memory();
+        }
+        self.state.detach_gpu();
+        // Still windowed: the next window makes them again.
+        self.state.attach_pending.set(true);
+        self.state.gpu_memory_released.set(false);
+        log::info!(
+            "({why}), no window open and none needed: GPU devices let go in {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+
+    fn detach_idle_gpu(&self, handle: HWND) -> Option<isize> {
+        unsafe { KillTimer(Some(handle), IDLE_GPU_DETACH_TIMER_ID) }.log_err();
+        if !self.state.idle_gpu_detach.replace(false) {
+            return Some(0);
+        }
+        if !RELEASE_GPU_ON_IDLE.load(Ordering::Acquire) {
+            return Some(0);
+        }
+        let no_window = self
+            .raw_window_handles
+            .upgrade()
+            .is_some_and(|windows| windows.read().is_empty());
+        if !no_window || live_renderers() != 0 || !self.state.is_windowed() {
+            return Some(0);
+        }
+        if let LetGo::Now(why) = GpuWanted::let_go_on_idle() {
+            self.drop_gpu_devices(why);
+        }
+        Some(0)
     }
 
     /// Arke: follows the session's lock and the display's state for [`Presence`], from the first
@@ -2400,8 +2458,28 @@ impl GpuWanted {
                 wanted.released = true;
                 LetGo::Now(why)
             }
+            (true, None, false)
+                if RELEASE_GPU_ON_IDLE.load(Ordering::Acquire)
+                    && RELEASE_GPU_DELAY_MS.load(Ordering::Acquire) == 0 =>
+            {
+                wanted.released = true;
+                LetGo::Now("idle")
+            }
             (_, _, true) => LetGo::Already,
             (_, _, false) => LetGo::Keep,
+        }
+    }
+
+    /// Called when the idle GPU detach timer expires while `RELEASE_GPU_ON_IDLE` is enabled.
+    fn let_go_on_idle() -> LetGo {
+        let mut wanted = GPU_WANTED.lock();
+        if wanted.released {
+            LetGo::Already
+        } else if wanted.idle {
+            wanted.released = true;
+            LetGo::Now(wanted.away.unwrap_or("idle"))
+        } else {
+            LetGo::Keep
         }
     }
 
@@ -2415,7 +2493,10 @@ impl GpuWanted {
     fn user_back() {
         let mut wanted = GPU_WANTED.lock();
         wanted.away = None;
-        if wanted.released && wanted.ahead.is_none() {
+        if wanted.released
+            && wanted.ahead.is_none()
+            && !RELEASE_GPU_ON_IDLE.load(Ordering::Acquire)
+        {
             log::info!("user back: making the GPU devices again ahead of a window");
             wanted.ahead = Some(PendingDevices::start());
             wanted.returned_at = Some(Instant::now());
@@ -2461,6 +2542,23 @@ impl GpuWanted {
 pub fn release_gpu_when_idle() {
     GPU_WANTED.lock().idle = true;
     GpuWanted::post_release_check();
+}
+
+/// Timer ID for dropping the DirectX devices while present with no open windows (#2158).
+const IDLE_GPU_DETACH_TIMER_ID: usize = 2;
+/// Controls whether the DirectX devices are released on no-window idle even while present (#2158).
+static RELEASE_GPU_ON_IDLE: AtomicBool = AtomicBool::new(false);
+/// Wait (ms) after closing the last window before releasing the DirectX devices while present.
+static RELEASE_GPU_DELAY_MS: AtomicU32 = AtomicU32::new(2_000);
+
+/// Enables or disables releasing the DirectX devices on no-window idle even while the user is
+/// present (#2158). `delay_ms == 0` releases immediately; `delay_ms > 0` waits `delay_ms` ms.
+pub fn set_release_gpu_on_idle(enabled: bool, delay_ms: u32) {
+    RELEASE_GPU_DELAY_MS.store(delay_ms, Ordering::Release);
+    RELEASE_GPU_ON_IDLE.store(enabled, Ordering::Release);
+    if enabled && GpuWanted::is_idle() {
+        GpuWanted::post_release_check();
+    }
 }
 
 type PresenceCallback = std::sync::Arc<dyn Fn(Option<&'static str>) + Send + Sync>;
@@ -2725,6 +2823,24 @@ mod tests {
         assert_eq!(GpuWanted::let_go(), LetGo::Now("the display is off"));
         GpuWanted::forget();
         GpuWanted::set_away(None);
+
+        // #2158: release_gpu_on_idle releases while present immediately (0 ms) or via timer (> 0 ms).
+        super::set_release_gpu_on_idle(true, 0);
+        release_gpu_when_idle();
+        assert_eq!(GpuWanted::let_go(), LetGo::Now("idle"));
+        GpuWanted::forget();
+
+        super::set_release_gpu_on_idle(true, 2_000);
+        release_gpu_when_idle();
+        assert_eq!(GpuWanted::let_go(), LetGo::Keep, "waits for idle timer");
+        assert_eq!(GpuWanted::let_go_on_idle(), LetGo::Now("idle"));
+        GpuWanted::user_back();
+        assert!(
+            GPU_WANTED.lock().ahead.is_none(),
+            "release_gpu_on_idle keeps devices released on user_back until a window is wanted"
+        );
+        GpuWanted::forget();
+        super::set_release_gpu_on_idle(false, 2_000);
     }
 
     /// Arke: the user is away while any of the session's lock, the display being off or sleep

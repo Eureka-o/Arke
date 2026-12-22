@@ -55,7 +55,9 @@ pub use directx_devices::{adapter_luid, when_devices_ready};
 // Arke: letting the GPU devices go while no window is needed, and making them again ahead of one
 // (see `platform.rs`).
 // The same detector tells the app as the user goes away and comes back.
-pub use platform::{on_user_presence, prepare_gpu, release_gpu_when_idle};
+pub use platform::{
+    on_user_presence, prepare_gpu, release_gpu_when_idle, set_release_gpu_on_idle,
+};
 // Arke: a minimized window's swap chain given back when memory is short (see `window.rs`).
 pub use window::release_minimized_surface;
 // Arke: the keys and the effect of drags from other programs (see `drop_effect.rs`).

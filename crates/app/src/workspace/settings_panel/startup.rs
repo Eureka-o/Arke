@@ -11,7 +11,7 @@ use rust_i18n::t;
 use super::rows::{card, choice, needs, sub_row, sub_row_with, switch, switch_usable};
 use super::{Page, SettingsPanel};
 use crate::assets::Icon;
-use crate::settings::{Settings, StartLocation};
+use crate::settings::{MenuHostSpares, ReleaseGpuDelay, Settings, StartLocation};
 
 /// The locale keys of the start at login row and the application menu row: each system's own
 /// words ("Windows sign-in" and "Start menu" are not what Linux calls them).
@@ -74,6 +74,71 @@ pub(super) fn keep_running(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Any
         switch("keep-running", p.s.keep_running, |st| {
             st.keep_running = !st.keep_running;
         }),
+    )
+}
+
+pub(super) fn menu_host_spares_options() -> Vec<(MenuHostSpares, Cow<'static, str>)> {
+    vec![
+        (MenuHostSpares::Off, t!("settings.menu_host_spares_off")),
+        (MenuHostSpares::One, t!("settings.menu_host_spares_one")),
+        (MenuHostSpares::Two, t!("settings.menu_host_spares_two")),
+    ]
+}
+
+pub(super) fn menu_host_spares(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    card(
+        Icon::Window,
+        t!("settings.menu_host_spares"),
+        Some(t!("settings.menu_host_spares_desc")),
+        choice(
+            "menu-host-spares",
+            &menu_host_spares_options(),
+            p.s.menu_host_spares,
+            |st, v| st.menu_host_spares = v,
+            p.ui,
+        ),
+    )
+}
+
+pub(super) fn release_gpu_on_idle(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    card(
+        Icon::Power,
+        t!("settings.release_gpu_on_idle"),
+        Some(t!("settings.release_gpu_on_idle_desc")),
+        switch("release-gpu-on-idle", p.s.release_gpu_on_idle, |st| {
+            st.release_gpu_on_idle = !st.release_gpu_on_idle;
+        }),
+    )
+}
+
+pub(super) fn release_gpu_delay_options() -> Vec<(ReleaseGpuDelay, Cow<'static, str>)> {
+    vec![
+        (
+            ReleaseGpuDelay::Immediate,
+            t!("settings.release_gpu_delay_immediate"),
+        ),
+        (ReleaseGpuDelay::Merged, t!("settings.release_gpu_delay_2s")),
+        (
+            ReleaseGpuDelay::Delayed,
+            t!("settings.release_gpu_delay_30s"),
+        ),
+    ]
+}
+
+pub(super) fn release_gpu_delay(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    needs(
+        p.s.release_gpu_on_idle,
+        sub_row_with(
+            t!("settings.release_gpu_delay"),
+            Some(t!("settings.release_gpu_delay_desc")),
+            choice(
+                "release-gpu-delay",
+                &release_gpu_delay_options(),
+                p.s.release_gpu_delay,
+                |st, v| st.release_gpu_delay = v,
+                p.ui,
+            ),
+        ),
     )
 }
 
