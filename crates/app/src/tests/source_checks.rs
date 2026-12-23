@@ -1482,6 +1482,10 @@ const SHARED_STATE: &[(&str, &str)] = &[
         "shell helper process: memory priority; never drawn",
     ),
     (
+        "shell_host.rs MAX_SPARES",
+        "worker-side standby limit copied from the settings; views draw the SettingsStore, never this atomic",
+    ),
+    (
         "shell_host.rs NEXT",
         "shell helper process: the spare's handle; never drawn",
     ),
