@@ -528,6 +528,16 @@ pub(crate) fn follow_background_tuning(
         let _ = spares;
         platform::sys::set_release_gpu_on_idle(release_gpu, delay.delay_ms());
     };
+    let cur = store.read(cx);
+    if cur.loaded {
+        let next = (
+            cur.settings.menu_host_spares,
+            cur.settings.release_gpu_on_idle,
+            cur.settings.release_gpu_delay,
+        );
+        applied = Some(next);
+        apply(next.0, next.1, next.2);
+    }
     cx.observe(store, move |store, cx| {
         let store = store.read(cx);
         if !store.loaded {
@@ -545,16 +555,6 @@ pub(crate) fn follow_background_tuning(
         apply(next.0, next.1, next.2);
     })
     .detach();
-    let cur = store.read(cx);
-    if cur.loaded {
-        let next = (
-            cur.settings.menu_host_spares,
-            cur.settings.release_gpu_on_idle,
-            cur.settings.release_gpu_delay,
-        );
-        applied = Some(next);
-        apply(next.0, next.1, next.2);
-    }
 }
 
 /// Switches strings and the text locale to `locale`, repainting if either changed.

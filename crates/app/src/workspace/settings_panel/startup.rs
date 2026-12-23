@@ -13,7 +13,7 @@ use std::path::Path;
 use gpui::{AnyElement, App, ClickEvent, Context, div, prelude::*};
 use rust_i18n::t;
 
-use super::rows::{Ui, card, choice_with, needs, set, sub_row, sub_row_with, switch, text_button};
+use super::rows::{Ui, card, choice, choice_with, needs, set, sub_row, sub_row_with, switch, text_button};
 use super::{Browse, Page, SettingsEvent, SettingsPanel};
 use crate::assets::Icon;
 use crate::settings::{MenuHostSpares, ReleaseGpuDelay, Settings, StartLocation};
