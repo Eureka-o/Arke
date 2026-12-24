@@ -3,7 +3,7 @@ name: Build and Release Patched Arke x64
 on:
   push:
     branches:
-      - "local/v0.15.0-rc.1-local.2-issues-2157-2158"
+      - "local/v0.15.0-issues-2157-2158"
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BUILD_VERSION: "0.15.0-rc.1-local.2"
+  BUILD_VERSION: "0.15.0-local"
 
 jobs:
   test:
@@ -56,7 +56,7 @@ jobs:
         shell: pwsh
         env:
           ARKE_RELEASES_REPO: ""
-          ARKE_CHANNEL: rc
+          ARKE_CHANNEL: stable
           ARKE_VERSION: ${{ env.BUILD_VERSION }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -93,23 +93,23 @@ jobs:
           $lines | Write-Host
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Arke-0.15.0-rc.1-local.2-x64
+          name: Arke-0.15.0-local-x64
           path: dist/
           if-no-files-found: error
           retention-days: 14
 
   publish:
     needs: [test, build]
-    if: github.repository == 'Eureka-o/Arke' && github.ref == 'refs/heads/local/v0.15.0-rc.1-local.2-issues-2157-2158'
+    if: github.repository == 'Eureka-o/Arke' && github.ref == 'refs/heads/local/v0.15.0-issues-2157-2158'
     runs-on: windows-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: Arke-0.15.0-rc.1-local.2-x64
+          name: Arke-0.15.0-local-x64
           path: dist
-      - name: Revalidate hashes and publish new prerelease only
+      - name: Revalidate hashes and publish release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -126,15 +126,15 @@ jobs:
             if ($expected -notcontains "$hash  $name") { throw "Hash mismatch: $name" }
           }
           $notes = @(
-            "Based on upstream Arke integ/0.15 (8d0c93b6, 8 commits ahead of official v0.15.0-rc.1 1bd0a0a736d8354872676a85efdeec7405b2a871).",
+            "Modified build based on upstream Arke v0.15.0 (b5cf70eb, 2026-12-24). Copyright (C) 2026 Koimsurai; local modifications dated 2026-12-24.",
             "",
             "- Preserves the configurable 0/1/2 context-menu warm hosts (#2157) and optional idle DirectX device release at 0/2/30 seconds (#2158).",
-            "- Includes upstream integ/0.15 changes since v0.15.0-rc.1: 4-step welcome page with live preview, hover item detail tooltip, default favorites retention on first run, split-tab full-page restriction, tagged item name centering, and updated exe size budget.",
+            "- Includes upstream Arke v0.15.0 changes since local.2 (8d0c93b6): VCS unchanged checkmarks and project/submodule markers, long-text Ctrl+A selection fix in Quick Look, held-Enter single-open fix, List-view state-mark spacing, Shift+Delete cut in text boxes, workspace icon save on card dismiss, Ctrl+T naming consistency, and official v0.15.0 release packaging/changelogs.",
             "- Built with Rust 1.100.0, Windows x64 MSVC, optimized release profile and official Inno Setup script. The workspace test job passed before publication.",
-            "- Custom test build, not an official release; automatic update source is disabled. Physical GPU memory measurements and hardware-specific behavior still need real-device verification.",
+            "- Custom modified build, not an official release; automatic update source is disabled. Physical GPU memory measurements and hardware-specific behavior still need real-device verification.",
             "- Source commit: $env:SOURCE_SHA",
             "- SHA-256 hashes are provided in SHA256SUMS.txt."
           ) -join "`n"
           [IO.File]::WriteAllText((Join-Path $PWD 'release-notes.md'), $notes, [Text.UTF8Encoding]::new($false))
-          gh release create $tag (Join-Path dist $names[0]) (Join-Path dist $names[1]) dist/SHA256SUMS.txt --repo "${{ github.repository }}" --target "$env:SOURCE_SHA" --title "Arke $env:BUILD_VERSION" --notes-file release-notes.md --prerelease --latest=false
+          gh release create $tag (Join-Path dist $names[0]) (Join-Path dist $names[1]) dist/SHA256SUMS.txt --repo "${{ github.repository }}" --target "$env:SOURCE_SHA" --title "Arke $env:BUILD_VERSION" --notes-file release-notes.md --latest=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
