@@ -62,8 +62,9 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
   each time as it was saved (as the ones saved before 0.15 do) until "Update with current tabs". The
   menu also opens one in a new window, has Arke start with it, renames or deletes it, and picks its
   icon: the first letter of its name, a dot or one of Arke's, in one of the tag colors or your own,
-  or any picture, icon file, program or shortcut, which can be let go right on it. A click on the
-  one you are in lists them all.
+  or any picture, icon file, program or shortcut, which can be let go right on it. What is picked
+  stays with a click elsewhere, not with Cancel or Esc. A click on the one you are in lists them
+  all.
 - Tabs you can pin or name, in the sidebar, on top or in the title bar. A tab
   shows its folder's own icon, as the favorites do, and so do the folders of the sidebar's tree, the
   path bar's lists, the shelf and the name conflict dialog. Desktop, Downloads and the other user folders
@@ -138,7 +139,8 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
   for a plain open on some PCs; Arke's own "Open in new window" still opens a window.
 - New windows can open on a folder you choose, and so can new tabs, each on its own (Settings › Tabs
   and windows). The "+" buttons do what that setting says, as Ctrl+T does, and their tooltip names
-  the shortcut that does the same ("New tab: go to folder" while they open the Go to folder box).
+  the shortcut that does the same ("New tab: go to folder" while they open the Go to folder box),
+  by the name it has in Settings › Shortcuts.
 - With "New windows open to: Last tabs", the windows open when you quit Arke (or Windows shuts
   down) come back with their tabs, in their order on the taskbar and stacked as they were. A window
   you close while others stay open isn't kept.
@@ -352,9 +354,11 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
   Explorer, browsers, VS Code) get them straight from there; for the others Arke downloads the files
   (up to 4 GB) as you let go, with progress and Cancel.
 - OneDrive and other cloud folders with sync status. Previews never download online-only files.
-- In a Git or Subversion working copy, a mark after the name of what was changed, added, isn't under
-  version control yet or has a conflict, in every view; a folder has the mark of what is in it. Arke
-  reads the records itself, so neither program has to be installed, and unchanged items have none.
+- In a Git or Subversion working copy, a mark after the name of what is as committed (a green check),
+  was changed, added, isn't under version control yet or has a conflict, in every view; a folder has
+  the mark of what is in it, and so has a submodule. Ignored items have none, nor has what can't be
+  told for sure. A project has its mark in the folder it is in, too. Arke reads the records itself,
+  so neither program has to be installed.
 - What other programs mark files with in File Explorer (Google Drive's sync state, the lock of a
   program that encrypts files) stands there too. Each program is asked in a process of its own: a
   slow one delays only its own marks, and one that hangs is left out until Arke is started again.

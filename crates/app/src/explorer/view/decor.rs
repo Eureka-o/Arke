@@ -200,6 +200,27 @@ impl Explorer {
         }
     }
 
+    /// How many states `entry` of the folder shown has after its name
+    /// ([`Decoration::state_badges`]), `in_cloud` when the folder is in a sync root.
+    pub(super) fn states_of(&self, entry: &Entry, in_cloud: bool) -> usize {
+        let clouded = entry.cloud_status(in_cloud, None).is_some() || self.is_locked(&entry.name);
+        usize::from(clouded)
+            + usize::from(self.version_marks.of(&entry.name).is_some())
+            + self
+                .program_marks
+                .count(&entry.name, self.version_marks.marks(&entry.name))
+    }
+
+    /// What [`Self::states_of`] an item comes from, besides the listing: another number once an
+    /// item may have more of them, or fewer.
+    pub(super) const fn states_stamp(&self) -> (u64, u64, u64) {
+        (
+            self.version_marks.revision(),
+            self.program_marks.revision(),
+            self.facts_revision(),
+        )
+    }
+
     /// The words typed in the search box, as they are looked for in names: in the folder's own
     /// filtered list and in search results alike.
     fn searched_words(&self) -> Option<NameWords> {
@@ -580,15 +601,16 @@ impl Decoration {
         })
     }
 
-    /// What Git or Subversion says of the item: that it was changed, is new, or has a conflict to
-    /// solve. One that is as it was committed has no mark, so those that stand out are the work
-    /// there is.
+    /// What Git or Subversion says of the item: that it is as it was committed, was changed, is
+    /// new, or has a conflict to solve. An ignored one has no mark, nor has one that can't be told.
+    /// The check has no frame, so those that stand out are the work there is.
     fn version_badge(&self) -> Option<Badge> {
         use VcsStatus as V;
         let status = self.version?;
         #[cfg(test)]
         self.drew(format!("version: {status:?}"));
         let (icon, color) = match status {
+            V::Unchanged => (Icon::Check, theme::synced()),
             V::Untracked => (Icon::VersionUntracked, theme::text_muted()),
             V::Added => (Icon::VersionAdded, theme::synced()),
             V::Modified => (Icon::VersionModified, theme::diff_changed()),
@@ -657,6 +679,7 @@ type Badge = (Icon, gpui::Rgba, Cow<'static, str>);
 /// What `status` is called.
 pub(super) fn version_words(status: VcsStatus) -> Cow<'static, str> {
     match status {
+        VcsStatus::Unchanged => t!("version.unchanged"),
         VcsStatus::Untracked => t!("version.untracked"),
         VcsStatus::Added => t!("version.added"),
         VcsStatus::Modified => t!("version.modified"),
