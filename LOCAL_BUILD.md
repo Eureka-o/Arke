@@ -1,7 +1,7 @@
-# Local Arke 0.15.0 (modified build)
+# Local Arke 0.15.1 (modified build)
 
-This branch merges upstream Arke `v0.15.0` (`b5cf70eb`, released 2026-12-24; Copyright (C) 2026 Koimsurai) with the previous local branch `local/v0.15.0-rc.1-local.2-issues-2157-2158` (`278912ce`).
+This branch merges [upstream Arke v0.15.1](https://github.com/Koimsurai/Arke/releases/tag/v0.15.1) (`cbfdc017`, released 2026-12-26, Copyright (C) 2026 Koimsurai) with the previous local branch `local/v0.15.0-issues-2157-2158` (`345825b9`).
 
-Local additions (modified 2026-12-24): menu-host standby capacity (0/1/2, #2157) and optional idle DirectX device release (0/2/30 seconds, #2158). Their stored settings, upstream settings migration, `follow_background_tuning` observer, settings panel rows, multi-language translations, and `source_checks` inventory entries are all preserved.
+The local patches were carried forward on 2026-12-27. The context menu can keep 0, 1 or 2 standby hosts (#2157). Optional DirectX device release waits 0, 2 or 30 seconds after the last window closes and the GPU is idle (#2158). Existing settings and defaults are preserved. The Windows platform also includes the upstream message handler for drag and drop.
 
-The Windows GitHub Actions workflow (`.github/workflows/build-x64.yml`) runs the full native Windows workspace test job (`cargo nextest run --locked --workspace --profile ci`), builds the optimized x64 portable executable and Inno Setup installer, verifies SHA-256 hashes, and publishes `v0.15.0-local` (with `--latest=false`). No automatic update source is configured for this modified build. The official version remains untouched. Physical GPU memory measurements and hardware-specific behavior still need real-device verification.
+The [Windows workflow](.github/workflows/build-x64.yml) runs `cargo nextest run --locked --workspace --profile ci` and builds the optimized x64 portable executable and Inno Setup installer. Both jobs must pass before the workflow checks the SHA-256 hashes again and publishes `v0.15.1-local` with `--latest=false`. This modified build has no automatic update source. Hardware-specific GPU behavior and memory use require real-device testing.
