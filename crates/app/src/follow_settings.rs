@@ -100,12 +100,14 @@ pub(crate) fn follow_autostart_setting(
     let shell = Arc::clone(&services.shell);
     let mut applied: Option<bool> = None;
     cx.observe(store, move |store, cx| {
+        let can_cold = platform::takeover::can_cold_start_in(cx);
         let store = store.read(cx);
         // Before settings load the values are defaults; don't delete the shortcut based on them.
         if !store.loaded {
             return;
         }
-        let wanted = store.settings.autostart;
+        let wanted =
+            store.settings.autostart && !store.settings.cold_start_takeover_active(can_cold);
         if applied == Some(wanted) {
             return;
         }

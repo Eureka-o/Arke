@@ -72,7 +72,7 @@ jobs:
           Write-Host "Built portable $($info.ProductVersion)"
       - name: Install Inno Setup
         uses: ./.github/actions/install-inno-setup
-      - name: Build installer and verify both executable hashes
+      - name: Build installer and verify executable hash
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -84,13 +84,13 @@ jobs:
           & $env:ISCC "/DAppVersion=$version" "/DArch=x64" "/DSourceExe=$sourceExe" "/O$outDir" "installer\arke.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path -LiteralPath $setupPath)) { throw "$setupName not produced" }
-          $portableName = "arke-$version-portable.exe"
-          Rename-Item -LiteralPath $sourceExe -NewName $portableName
-          $files = @(Get-Item (Join-Path $outDir $portableName), $setupPath)
-          $lines = @($files | ForEach-Object { "$((Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" })
-          [System.IO.File]::WriteAllLines((Join-Path $outDir 'SHA256SUMS.txt'), $lines, [System.Text.UTF8Encoding]::new($false))
-          $files | Select-Object Name, Length
-          $lines | Write-Host
+          Remove-Item -LiteralPath $sourceExe -Force
+          $file = Get-Item -LiteralPath $setupPath
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+          $line = "$hash  $($file.Name)"
+          [System.IO.File]::WriteAllText((Join-Path $outDir 'SHA256SUMS.txt'), "$line`n", [System.Text.UTF8Encoding]::new($false))
+          $file | Select-Object Name, Length
+          Write-Host $line
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Arke-0.15.2-local-x64
@@ -117,25 +117,28 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = "v$env:BUILD_VERSION"
-          $names = @("arke-$env:BUILD_VERSION-portable.exe", "arke-$env:BUILD_VERSION-setup.exe")
-          $expected = @(Get-Content -LiteralPath dist/SHA256SUMS.txt)
-          if ($expected.Count -ne 2) { throw "Unexpected checksum list" }
-          foreach ($name in $names) {
-            $file = Join-Path dist $name
-            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
-            if ($expected -notcontains "$hash  $name") { throw "Hash mismatch: $name" }
-          }
+          $setupName = "arke-$env:BUILD_VERSION-setup.exe"
+          $setupPath = Join-Path dist $setupName
+          $expected = @(Get-Content -LiteralPath dist/SHA256SUMS.txt | Where-Object { $_.Trim() -ne "" })
+          if ($expected.Count -ne 1) { throw "Unexpected checksum list" }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setupPath).Hash.ToLowerInvariant()
+          if ($expected -notcontains "$hash  $setupName") { throw "Hash mismatch: $setupName" }
           $notes = @(
-            "Modified build based on [Arke v0.15.2](https://github.com/Koimsurai/Arke/releases/tag/v0.15.2) (a49b6f81, 2026-12-28). Copyright (C) 2026 Koimsurai. Local patches carried forward on 2026-12-28.",
-            "",
-            "- Preserves the configurable 0/1/2 context-menu warm hosts (#2157) and optional idle DirectX device release at 0/2/30 seconds (#2158).",
-            "- Includes all upstream 0.15.2 updates: Recycle Bin selection/column/settings parity, system-wide tag listing, restored full-column hover peek for the collapsed sidebar, pinned tab/reopen fixes, submenu pinning fixes, full Markdown/archive text preview, DNG/JXL transparency fixes, improved PDF/code search, faster bulk file ops and compressed size reporting, FTP/network reliability, and rollback protection during blocked updates.",
-            "- 同步官方 0.15.2 全部更新，保留右键菜单预备进程数（0/1/2）和空闲释放 GPU 设备（0/2/30 秒）两项设置。[完整中文更新日志](https://github.com/Koimsurai/Arke/blob/v0.15.2/CHANGELOG.zh-CN.md)",
-            "- Built with Rust 1.100, Windows x64 MSVC, optimized release profile and official Inno Setup script. The workspace test job passed before publication.",
-            "- Custom modified build, not an official release; automatic update source is disabled. Physical GPU memory measurements and hardware-specific behavior still need real-device verification.",
+            'Modified build based on [Arke v0.15.2](https://github.com/Koimsurai/Arke/releases/tag/v0.15.2) (a49b6f81, 2026-12-28). Copyright (C) 2026 Koimsurai.',
+            '',
+            '- Preserves the configurable 0/1/2 context-menu warm hosts (#2157) and optional idle DirectX device release at 0/2/30 seconds (#2158).',
+            '- Adds an opt-in cold-start folder-opening mode for installed Windows copies (Settings › Integration › Open folders in Arke): exits completely after closing the last window while keeping the shell registration, disables keep-running and autostart, dims idle GPU release, notes Win+E direct-launch limits, and adds a 15-second idle exit guard for COM `-Embedding` launches that open no window.',
+            '- 同步官方 0.15.2 全部更新，保留右键菜单预备进程数（0/1/2）与空闲释放 GPU 设备（0/2/30 秒）；新增安装版冷启动打开文件夹选项（与后台常驻、开机自启互斥）。仅发布 x64 安装包并覆盖 `v0.15.2-local`。',
+            '- Built with Rust 1.100, Windows x64 MSVC, optimized release profile and official Inno Setup script. The workspace test job passed before publication.',
+            '- Custom modified build, not an official release; automatic update source is disabled. Hardware-specific GPU behavior and real-machine cold-start Win+E behavior need real-device verification.',
             "- Source commit: $env:SOURCE_SHA",
-            "- SHA-256 hashes are provided in SHA256SUMS.txt."
+            '- SHA-256 hash is provided in SHA256SUMS.txt.'
           ) -join "`n"
           [IO.File]::WriteAllText((Join-Path $PWD 'release-notes.md'), $notes, [Text.UTF8Encoding]::new($false))
-          gh release create $tag (Join-Path dist $names[0]) (Join-Path dist $names[1]) dist/SHA256SUMS.txt --repo "${{ github.repository }}" --target "$env:SOURCE_SHA" --title "Arke $env:BUILD_VERSION" --notes-file release-notes.md --latest=false
+          $null = gh release view $tag --repo "${{ github.repository }}" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release delete $tag --repo "${{ github.repository }}" --cleanup-tag --yes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          gh release create $tag $setupPath dist/SHA256SUMS.txt --repo "${{ github.repository }}" --target "$env:SOURCE_SHA" --title "Arke $env:BUILD_VERSION" --notes-file release-notes.md --latest=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

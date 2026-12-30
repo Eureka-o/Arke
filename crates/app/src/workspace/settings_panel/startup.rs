@@ -35,23 +35,47 @@ fn unless_portable(row: AnyElement) -> AnyElement {
     needs(!crate::paths::is_portable(), row)
 }
 
-pub(super) fn autostart(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
-    unless_portable(card(
-        Icon::Bolt,
-        t!(AUTOSTART_TITLE),
-        Some(t!("settings.autostart_desc")),
-        switch("autostart", p.s.autostart, |st| {
-            st.autostart = !st.autostart;
-        }),
-    ))
+pub(super) fn autostart(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement {
+    let portable = crate::paths::is_portable();
+    let cold = p
+        .s
+        .cold_start_takeover_active(crate::platform::takeover::can_cold_start_in(cx))
+        && !portable;
+    needs(
+        !portable && !cold,
+        card(
+            Icon::Bolt,
+            t!(AUTOSTART_TITLE),
+            Some(if cold {
+                t!("settings.autostart_cold_start")
+            } else {
+                t!("settings.autostart_desc")
+            }),
+            switch("autostart", p.s.autostart && !cold, move |st| {
+                if !cold {
+                    st.autostart = !st.autostart;
+                }
+            }),
+        ),
+    )
 }
 
-pub(super) fn tray_icon(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+pub(super) fn tray_icon(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement {
+    let cold = p
+        .s
+        .cold_start_takeover_active(crate::platform::takeover::can_cold_start_in(cx))
+        && !crate::paths::is_portable();
     card(
         Icon::Tray,
         t!("settings.tray"),
         // A desktop with no place for the icon says so, instead of a switch that shows nothing.
-        (p.s.tray_icon && !crate::platform::tray::available()).then(|| t!("settings.tray_missing")),
+        if p.s.tray_icon && !crate::platform::tray::available() {
+            Some(t!("settings.tray_missing"))
+        } else if cold {
+            Some(t!("settings.tray_cold_start"))
+        } else {
+            None
+        },
         switch("tray-icon", p.s.tray_icon, |st| {
             st.tray_icon = !st.tray_icon;
         }),
@@ -62,21 +86,27 @@ pub(super) fn keep_running(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Any
     // Run as administrator or another account alone, this copy never stays in the background
     // (#1118): said, so the switch doesn't seem to do nothing.
     let alone = cx.has_global::<crate::explorer::AdminAlone>();
+    let cold = p
+        .s
+        .cold_start_takeover_active(crate::platform::takeover::can_cold_start_in(cx))
+        && !crate::paths::is_portable();
     card(
         Icon::Power,
         t!("settings.keep_running"),
         // Said before it happens, while it would (#34).
         Some(if alone {
             t!("settings.keep_running_alone")
+        } else if cold {
+            t!("settings.keep_running_cold_start")
         } else if p.s.folders_open_in_arke() {
             t!("settings.keep_running_takeover")
         } else {
             t!("settings.keep_running_desc")
         }),
-        // The integration switches show off while this is off, and keep what they were: they are
-        // on again, as chosen, when it is back on (#2233).
+        // The integration switches show off while this is off (unless cold-start takeover is on),
+        // and keep what they were: they are on again, as chosen, when it is back on (#2233).
         switch("keep-running", p.s.keep_running, |st| {
-            st.keep_running = !st.keep_running;
+            st.set_keep_running(!st.keep_running);
         }),
     )
 }
@@ -105,13 +135,16 @@ pub(super) fn menu_host_spares(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> 
 }
 
 pub(super) fn release_gpu_on_idle(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
-    card(
-        Icon::Power,
-        t!("settings.release_gpu_on_idle"),
-        Some(t!("settings.release_gpu_on_idle_desc")),
-        switch("release-gpu-on-idle", p.s.release_gpu_on_idle, |st| {
-            st.release_gpu_on_idle = !st.release_gpu_on_idle;
-        }),
+    needs(
+        p.s.keep_running,
+        card(
+            Icon::Power,
+            t!("settings.release_gpu_on_idle"),
+            Some(t!("settings.release_gpu_on_idle_desc")),
+            switch("release-gpu-on-idle", p.s.release_gpu_on_idle, |st| {
+                st.release_gpu_on_idle = !st.release_gpu_on_idle;
+            }),
+        ),
     )
 }
 
@@ -131,7 +164,7 @@ pub(super) fn release_gpu_delay_options() -> Vec<(ReleaseGpuDelay, Cow<'static, 
 
 pub(super) fn release_gpu_delay(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
     needs(
-        p.s.release_gpu_on_idle,
+        p.s.keep_running && p.s.release_gpu_on_idle,
         sub_row_with(
             t!("settings.release_gpu_delay"),
             Some(t!("settings.release_gpu_delay_desc")),
@@ -263,17 +296,21 @@ pub(super) fn takeover(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElem
     // from a copy that wasn't portable may say on): shown off, so the dimmed switch never looks
     // on with no way to turn it off.
     let portable = crate::paths::is_portable();
-    let active = p.s.folders_open_in_arke() && !portable;
+    let can_cold = crate::platform::takeover::can_cold_start_in(cx);
+    let cold = p.s.cold_start_takeover_active(can_cold) && !portable;
+    let active = p.s.folders_registered(can_cold) && !portable;
     let row = card(
         Icon::Folder,
         t!("settings.takeover"),
-        Some(if p.s.keep_running {
+        Some(if cold {
+            t!("settings.takeover_cold_start_desc")
+        } else if p.s.keep_running {
             t!("settings.takeover_desc")
         } else {
             t!("settings.also_keeps_running")
         }),
-        switch("takeover", active, |st| {
-            st.open_folders(!st.folders_open_in_arke());
+        switch("takeover", active, move |st| {
+            st.open_folders_with(!st.folders_registered(can_cold), can_cold);
         }),
     );
     unless_portable(icon_line(
@@ -328,11 +365,39 @@ fn admin_line(row: AnyElement, on: bool, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// Installed Windows copy only: exit completely after closing the last window while keeping the
+/// folder handler registered so opening a folder cold-starts Arke.
+pub(super) fn cold_start_takeover(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement {
+    let portable = crate::paths::is_portable();
+    let can_cold = crate::platform::takeover::can_cold_start_in(cx);
+    let active = p.s.cold_start_takeover_active(can_cold) && !portable;
+    let enabled = !portable && can_cold && p.s.open_folders_in_arke;
+    needs(
+        enabled,
+        sub_row_with(
+            t!("settings.cold_start_takeover"),
+            Some(if can_cold {
+                t!("settings.cold_start_takeover_desc")
+            } else {
+                t!("settings.cold_start_needs_install")
+            }),
+            switch("cold-start-takeover", active, move |st| {
+                st.set_cold_start_takeover(!st.cold_start_takeover_active(can_cold));
+            }),
+        ),
+    )
+}
+
 /// Win+E too: a line of "Open folders in Arke", which it turns on.
-pub(super) fn win_e(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+pub(super) fn win_e(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement {
+    let portable = crate::paths::is_portable();
+    let can_cold = crate::platform::takeover::can_cold_start_in(cx);
+    let cold = p.s.cold_start_takeover_active(can_cold) && !portable;
     unless_portable(sub_row_with(
         t!("settings.win_e"),
-        Some(if p.s.keep_running {
+        Some(if cold && p.panel.direct_launch {
+            t!("settings.win_e_cold_start_direct")
+        } else if p.s.keep_running || cold {
             t!("settings.win_e_desc")
         } else {
             t!("settings.also_keeps_running")
@@ -341,13 +406,13 @@ pub(super) fn win_e(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement 
         // (#34). The choice is kept for when folders open in Arke again.
         switch(
             "win-e",
-            p.s.win_e_opens_arke_now() && !crate::paths::is_portable(),
-            |st| {
-                let on = !st.win_e_opens_arke_now();
+            p.s.win_e_registered(can_cold) && !portable,
+            move |st| {
+                let on = !st.win_e_registered(can_cold);
                 st.win_e_opens_arke = on;
                 // Only means something while Arke opens folders.
                 if on {
-                    st.open_folders(true);
+                    st.open_folders_with(true, can_cold);
                 }
             },
         ),

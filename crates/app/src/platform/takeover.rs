@@ -38,6 +38,23 @@ pub(crate) struct DirectLaunchForTest(pub(crate) bool);
 #[cfg(test)]
 impl gpui::Global for DirectLaunchForTest {}
 
+/// Whether cold-start takeover (keeping the folder registration after exiting) is available here.
+pub(crate) fn can_cold_start_in(cx: &gpui::App) -> bool {
+    #[cfg(test)]
+    if let Some(forced) = cx.try_global::<ColdStartForTest>() {
+        return forced.0;
+    }
+    let _ = cx;
+    can_cold_start()
+}
+
+/// Tests: what [`can_cold_start_in`] answers, whatever this copy's install layout is.
+#[cfg(test)]
+pub(crate) struct ColdStartForTest(pub(crate) bool);
+
+#[cfg(test)]
+impl gpui::Global for ColdStartForTest {}
+
 // The system's "open the file manager" key, where it skips the registration (Windows: Win+E
 // with File Explorer's direct launch): a hook that takes it, whether it is needed and what that
 // was read from (for the log), and whether the key is to open Arke at all (so the platform logs
@@ -101,9 +118,14 @@ pub(crate) use super::port::takeover::{
 };
 #[cfg(windows)]
 pub(crate) use super::windows::folder_handler::{
-    describe as describe_registration, follow_registration, give_back_for_missing,
-    give_back_on_quit, restore_cli, shell_allowed as registration_allowed,
+    can_cold_start, describe as describe_registration, follow_registration,
+    give_back_for_missing, give_back_on_quit, restore_cli, shell_allowed as registration_allowed,
 };
+/// Linux activates the file manager over D-Bus on demand already; this Windows option stays off.
+#[cfg(not(windows))]
+pub(crate) const fn can_cold_start() -> bool {
+    false
+}
 /// Arke is quitting: elsewhere the registration names no program by its path, so nothing is
 /// given back.
 #[cfg(not(windows))]

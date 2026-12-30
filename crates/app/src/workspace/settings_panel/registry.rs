@@ -1547,6 +1547,17 @@ pub(super) static ROWS: &[Row] = &[
     .windows()
     .holds(on_off!(open_folders_in_arke)),
     Row::new(
+        (P::Integration, G::WindowsShell, 15),
+        "cold-start-takeover",
+        "settings.cold_start_takeover",
+        startup::cold_start_takeover,
+    )
+    .sub()
+    .words(&["cold start", "background", "quit", "exit", "keep running"])
+    .windows()
+    .when(|_| cfg!(windows))
+    .holds(on_off!(cold_start_takeover)),
+    Row::new(
         (P::Integration, G::WindowsShell, 20),
         "win-e",
         "settings.win_e",
@@ -2055,6 +2066,7 @@ mod tests {
         let defaults = Settings::default();
         let s = Settings {
             open_folders_in_arke: !defaults.open_folders_in_arke,
+            cold_start_takeover: !defaults.cold_start_takeover,
             win_e_opens_arke: !defaults.win_e_opens_arke,
             start_menu: !defaults.start_menu,
             autostart: !defaults.autostart,
@@ -2066,7 +2078,7 @@ mod tests {
         assert_eq!(keys(changed(&s, None)), ["show-hidden"]);
         assert_eq!(
             keys(changed(&s, Some(PageId::Integration))),
-            ["takeover", "win-e", "start-menu"]
+            ["takeover", "cold-start-takeover", "win-e", "start-menu"]
         );
     }
 

@@ -571,6 +571,7 @@ fn app_main(mut args: Args) {
     }
 
     let background = args.background || args.embedding;
+    let embedding = args.embedding;
     let bench = args
         .window_bench()
         .map(|mode| Bench::new(mode, args.bench_out));
@@ -787,6 +788,27 @@ fn app_main(mut args: Args) {
         let benchmarking = bench.is_some();
         finish_first::init(services.clone(), cx);
         quit_with_last_window(resident, cx);
+        if embedding && bench.is_none() {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(15))
+                    .await;
+                cx.update(|cx| {
+                    let keep = resident
+                        && settings::SettingsStore::global(cx)
+                            .read(cx)
+                            .settings
+                            .keep_running;
+                    if !keep && cx.windows().is_empty() {
+                        log::info!(
+                            "embedding launch opened no window and not staying in background: quitting"
+                        );
+                        update_quiet::quit(update_quiet::QuitReason::User, cx);
+                    }
+                });
+            })
+            .detach();
+        }
         if !background && bench.is_none() {
             note_launch(start_path.as_deref(), start_page, start_new_window);
         }
