@@ -20,6 +20,24 @@ use crate::settings::SettingsStore;
 /// Whether the shell reaches Arke's folder-open COM class (`folder_com::works`).
 pub(crate) type ComCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// Whether an external host (MagicDeck) currently owns folder takeover for this user.
+pub(crate) type ExternalOwner = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// MagicDeck's HKCU key and DWORD flag when it hosts cold-start folder takeover.
+const MAGICDECK_KEY: &str = r"Software\MagicDeck";
+const MAGICDECK_BRIDGE_VALUE: &str = "ArkeBridgeEnabled";
+
+/// Whether MagicDeck currently owns folder takeover for this user. When active,
+/// Arke neither registers its own verbs nor runs `restore()` over MagicDeck's
+/// matching HKCU entries, avoiding duplicate writes and accidental clobbering.
+fn magicdeck_owns_takeover() -> bool {
+    arke_platform::windows::read_reg_dword(
+        windows::Win32::System::Registry::HKEY_CURRENT_USER,
+        MAGICDECK_KEY,
+        MAGICDECK_BRIDGE_VALUE,
+    ) == Some(1)
+}
+
 /// Registers and unregisters Arke as the folder handler.
 pub(crate) struct Handler {
     registry: Arc<dyn Registry>,
@@ -29,6 +47,8 @@ pub(crate) struct Handler {
     /// Decides whether the folder verbs call Arke over COM (#340); without it (an Arke that is not
     /// resident, which doesn't answer COM) the verbs keep the way they are registered.
     com_check: Option<ComCheck>,
+    /// Skips registering, restoring and giving back while another host (MagicDeck) owns takeover.
+    external_owner: Option<ExternalOwner>,
     /// Where the machine-wide class's jobs go when the setting changes (#451, #629); only the
     /// resident Arke has them.
     machine_jobs: Option<flume::Sender<machine_class::Job>>,
@@ -45,11 +65,14 @@ impl Handler {
         }
         let exe = crate::paths::own_exe().ok()?;
         let dir = settings_dir()?;
-        Some(Self::new(
-            Arc::new(super::registry::UserRegistry),
-            Arc::new(FileBackup(dir.join(folder_handler::BACKUP_FILE))),
-            exe,
-        ))
+        Some(
+            Self::new(
+                Arc::new(super::registry::UserRegistry),
+                Arc::new(FileBackup(dir.join(folder_handler::BACKUP_FILE))),
+                exe,
+            )
+            .with_external_owner(Arc::new(magicdeck_owns_takeover)),
+        )
     }
 
     pub(crate) fn new(
@@ -62,6 +85,7 @@ impl Handler {
             backup,
             exe,
             com_check: None,
+            external_owner: None,
             machine_jobs: None,
         }
     }
@@ -70,6 +94,16 @@ impl Handler {
     pub(crate) fn with_com_check(mut self, check: ComCheck) -> Self {
         self.com_check = Some(check);
         self
+    }
+
+    /// Lets `check` pause Arke's registry writes and restores while an external host owns takeover.
+    pub(crate) fn with_external_owner(mut self, check: ExternalOwner) -> Self {
+        self.external_owner = Some(check);
+        self
+    }
+
+    fn owned_externally(&self) -> bool {
+        self.external_owner.as_ref().is_some_and(|check| check())
     }
 
     /// Sends the machine-wide class's jobs to `jobs` as the setting changes
@@ -159,6 +193,10 @@ impl Handler {
     /// Makes the registry match `wanted`: on registers (or repairs) the handler, Win+E included
     /// only with `win_e`; off restores the previous values when Arke registered anything.
     pub(crate) fn sync(&self, wanted: bool, win_e: bool) {
+        if self.owned_externally() {
+            log::info!("folder handler: owned by MagicDeck, skipping sync");
+            return;
+        }
         if wanted && !self.has_its_name() {
             log::info!(
                 "folder handler: not registered while this program is {}",
@@ -193,6 +231,10 @@ impl Handler {
     /// opens them again, by the same restore as turning the setting off; the setting stays on, so
     /// the next start registers again. Another copy's registration stays.
     fn give_back(&self) {
+        if self.owned_externally() {
+            log::info!("folder handler: owned by MagicDeck, skipping give-back");
+            return;
+        }
         if !folder_handler::handled_by(&*self.registry, &self.exe) {
             return;
         }
@@ -345,26 +387,33 @@ fn run(mut handler: Handler, rx: &flume::Receiver<Wish>) {
         // With the setting on, a move gets the same repair as the start: the COM class written
         // anew and every value checked, for the new path. No setting waiting: the one in force.
         let setting = setting.or_else(|| last.filter(|_| was_moved));
+        let external = handler.owned_externally();
         if let Some(wanted) = setting {
-            if (last.is_none() || was_moved) && wanted.0 && handler.has_its_name() {
-                handler.repair_com_server();
+            if external {
+                log::info!("folder handler: owned by MagicDeck, skipping");
+            } else {
+                if (last.is_none() || was_moved) && wanted.0 && handler.has_its_name() {
+                    handler.repair_com_server();
+                }
+                handler.sync(wanted.0, wanted.1);
+                // The per-user registration first; then, on a thread of its own as it may wait for
+                // an approval prompt, the machine-wide class. After a move it is only looked at:
+                // writing it anew needs administrator approval, which a move doesn't ask for, and
+                // Settings offers "Fix" when it misses this exe.
+                let job = machine_class::job_after(last.map(|(on, _)| on), wanted.0)
+                    .or_else(|| (was_moved && wanted.0).then_some(machine_class::Job::Check));
+                if let Some(job) = job
+                    && let Some(jobs) = &handler.machine_jobs
+                {
+                    let _ = jobs.send(job);
+                }
+                last = Some(wanted);
             }
-            handler.sync(wanted.0, wanted.1);
-            // The per-user registration first; then, on a thread of its own as it may wait for
-            // an approval prompt, the machine-wide class. After a move it is only looked at:
-            // writing it anew needs administrator approval, which a move doesn't ask for, and
-            // Settings offers "Fix" when it misses this exe.
-            let job = machine_class::job_after(last.map(|(on, _)| on), wanted.0)
-                .or_else(|| (was_moved && wanted.0).then_some(machine_class::Job::Check));
-            if let Some(job) = job
-                && let Some(jobs) = &handler.machine_jobs
-            {
-                let _ = jobs.send(job);
-            }
-            last = Some(wanted);
         }
         if let Some(done) = give_back {
-            handler.give_back();
+            if !external {
+                handler.give_back();
+            }
             let _ = done.send(());
             return;
         }
@@ -382,6 +431,7 @@ pub(crate) fn follow_registration(store: &Entity<SettingsStore>, resident: bool,
         // even turn the setting off. Off the UI thread: a few registry reads, and the restore
         // when there is something.
         if allowed_here(|name| std::env::var_os(name).is_some())
+            && !magicdeck_owns_takeover()
             && let (Ok(exe), Some(roaming)) =
                 (crate::paths::own_exe(), crate::paths::roaming_root())
         {
@@ -1390,5 +1440,27 @@ mod tests {
             );
         });
         wait_for(cx, "restored", || reg.snapshot().is_empty());
+    }
+
+    #[test]
+    fn magicdeck_ownership_skips_register_restore_and_give_back() {
+        let exe = Path::new(r"C:\Program Files\Arke\arke.exe");
+        let reg = Arc::new(MemoryRegistry::default());
+        let backup = Arc::new(MemoryBackup::default());
+        folder_handler::apply(&*reg, &*backup, exe).unwrap();
+        let before = reg.snapshot();
+        let handler = Handler::new(
+            Arc::clone(&reg) as Arc<dyn Registry>,
+            Arc::clone(&backup) as Arc<dyn BackupStore>,
+            exe.to_path_buf(),
+        )
+        .with_external_owner(Arc::new(|| true));
+        handler.sync(false, false);
+        assert_eq!(reg.snapshot(), before);
+        assert!(backup.load().unwrap().is_some());
+        handler.sync(true, true);
+        assert_eq!(reg.snapshot(), before);
+        handler.give_back();
+        assert_eq!(reg.snapshot(), before);
     }
 }
