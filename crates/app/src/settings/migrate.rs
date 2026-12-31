@@ -158,7 +158,6 @@ impl Settings {
     pub(super) fn keep_folders_opening(&mut self, bytes: &[u8]) {
         if self.open_folders_in_arke
             && !self.keep_running
-            && !self.cold_start_takeover
             && crate::session_state::in_old_settings(bytes)
         {
             self.keep_running = true;

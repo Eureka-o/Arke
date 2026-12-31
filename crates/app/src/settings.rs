@@ -1318,12 +1318,8 @@ pub(crate) struct Settings {
     /// Delay after closing the last window before releasing the DirectX device (#2158).
     pub(crate) release_gpu_delay: ReleaseGpuDelay,
     /// Show folders opened from anywhere in Arke instead of File Explorer (`platform/src/windows/takeover.rs`).
-    /// Needs `keep_running`, unless `cold_start_takeover` keeps the shell registration after exit.
+    /// Only while Arke runs in the background; needs `keep_running`.
     pub(crate) open_folders_in_arke: bool,
-    /// Installed Windows copy only: keep the folder handler registered when `keep_running` is off,
-    /// so closing the last window exits completely and opening a folder cold-starts Arke.
-    /// Mutually exclusive with `keep_running` and `autostart`.
-    pub(crate) cold_start_takeover: bool,
     /// With `open_folders_in_arke`, Win+E and File Explorer started from the taskbar or Start
     /// (the same verb) open Arke too. Off: File Explorer started on purpose stays File Explorer.
     pub(crate) win_e_opens_arke: bool,
@@ -1647,7 +1643,6 @@ impl Default for Settings {
             release_gpu_on_idle: false,
             release_gpu_delay: ReleaseGpuDelay::default(),
             open_folders_in_arke: false,
-            cold_start_takeover: false,
             win_e_opens_arke: false,
             single_window: true,
             nav_scope: NavScope::AcrossTabs,
@@ -2167,66 +2162,19 @@ impl Settings {
         self.hidden_sections.contains(&section)
     }
 
-    /// Whether folders other programs open go to Arke now with the resident watcher and hooks:
-    /// the choice, while Arke stays in the background to answer them (#2233).
+    /// Whether folders other programs open go to Arke now: the choice, while Arke stays in the
+    /// background to answer them (#2233). With "Keep running" off the choice is kept as the user
+    /// made it, and the registration, the watcher and the hook stand down until it is back on.
+    /// Every part that acts on the choice asks here, none reads the two switches on its own.
     pub(crate) fn folders_open_in_arke(&self) -> bool {
         self.open_folders_in_arke && self.keep_running
     }
 
-    /// Whether cold-start takeover is active (installed Windows copy keeps the shell registration
-    /// after quitting, with background residency and autostart turned off).
-    pub(crate) const fn cold_start_takeover_active(&self, can_cold_start: bool) -> bool {
-        self.open_folders_in_arke && self.cold_start_takeover && !self.keep_running && can_cold_start
-    }
-
-    /// Whether the shell folder handler should stay registered now (either resident or cold-start).
-    pub(crate) fn folders_registered(&self, can_cold_start: bool) -> bool {
-        self.folders_open_in_arke() || self.cold_start_takeover_active(can_cold_start)
-    }
-
-    /// Whether Win+E should stay registered now (either resident or cold-start).
-    pub(crate) fn win_e_registered(&self, can_cold_start: bool) -> bool {
-        self.folders_registered(can_cold_start) && self.win_e_opens_arke
-    }
-
     /// Turns [`Self::folders_open_in_arke`] on or off, as every switch for it does. On keeps Arke
-    /// in the background unless cold-start takeover is active and allowed (#2542).
+    /// in the background as well, which it needs (#2542); off leaves that as it is.
     pub(crate) const fn open_folders(&mut self, on: bool) {
-        self.open_folders_with(on, false);
-    }
-
-    /// Turns folder takeover on or off, preserving cold-start mode only when allowed here.
-    pub(crate) const fn open_folders_with(&mut self, on: bool, can_cold_start: bool) {
         self.open_folders_in_arke = on;
-        if on {
-            if !(self.cold_start_takeover && can_cold_start) {
-                self.keep_running = true;
-                self.cold_start_takeover = false;
-            }
-        } else {
-            self.cold_start_takeover = false;
-        }
-    }
-
-    /// Sets `keep_running`; turning residency back on leaves cold-start mode.
-    pub(crate) const fn set_keep_running(&mut self, on: bool) {
-        self.keep_running = on;
-        if on {
-            self.cold_start_takeover = false;
-        }
-    }
-
-    /// Enables cold-start takeover (forces residency and autostart off) or returns to resident
-    /// takeover while keeping `open_folders_in_arke` on.
-    pub(crate) const fn set_cold_start_takeover(&mut self, on: bool) {
-        self.cold_start_takeover = on;
-        if on {
-            self.open_folders_in_arke = true;
-            self.keep_running = false;
-            self.autostart = false;
-        } else if self.open_folders_in_arke {
-            self.keep_running = true;
-        }
+        self.keep_running |= on;
     }
 
     /// Whether Win+E and the File Explorer icon go to Arke now: [`Self::folders_open_in_arke`] and
@@ -2452,51 +2400,6 @@ mod tests {
         .unwrap();
         assert_eq!(invalid.menu_host_spares.count(), 2);
         assert_eq!(invalid.release_gpu_delay.delay_ms(), 2_000);
-    }
-
-    #[test]
-    fn cold_start_takeover_mutex_rules() {
-        let mut s = Settings::default();
-        assert!(!s.cold_start_takeover);
-        assert!(!s.cold_start_takeover_active(true));
-
-        s.autostart = true;
-        s.win_e_opens_arke = true;
-        s.set_cold_start_takeover(true);
-        assert!(s.cold_start_takeover && s.open_folders_in_arke);
-        assert!(!s.keep_running && !s.autostart);
-        assert!(s.cold_start_takeover_active(true));
-        assert!(!s.cold_start_takeover_active(false));
-        assert!(s.folders_registered(true));
-        assert!(!s.folders_registered(false));
-        assert!(s.win_e_registered(true));
-        assert!(!s.folders_open_in_arke());
-        assert!(!s.win_e_opens_arke_now());
-
-        let saved = serde_json::to_value(&s).unwrap();
-        assert_eq!(saved["cold_start_takeover"], true);
-
-        // Turning keep_running back on leaves cold-start mode and restores resident takeover.
-        s.set_keep_running(true);
-        assert!(s.keep_running && !s.cold_start_takeover && s.open_folders_in_arke);
-        assert!(s.folders_open_in_arke());
-
-        // Turning cold-start off returns to resident takeover without losing open_folders_in_arke.
-        s.set_cold_start_takeover(true);
-        s.set_cold_start_takeover(false);
-        assert!(s.keep_running && !s.cold_start_takeover && s.open_folders_in_arke);
-
-        // Turning takeover off clears cold_start_takeover as well.
-        s.set_cold_start_takeover(true);
-        s.open_folders_with(false, true);
-        assert!(!s.open_folders_in_arke && !s.cold_start_takeover);
-
-        // When cold-start is disallowed, enabling takeover keeps Arke resident.
-        s.open_folders_in_arke = false;
-        s.cold_start_takeover = true;
-        s.keep_running = false;
-        s.open_folders_with(true, false);
-        assert!(s.open_folders_in_arke && s.keep_running && !s.cold_start_takeover);
     }
 
     /// 0.10's enum: three variants, same rename rule. It must read what this version saves.

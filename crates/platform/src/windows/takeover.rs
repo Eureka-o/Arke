@@ -83,24 +83,28 @@ use windows::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
 };
 use windows::Win32::Foundation::{
-    FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, NTSTATUS, UNICODE_STRING, WAIT_FAILED,
-    WPARAM,
+    CloseHandle, FILETIME, GENERIC_WRITE, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, NTSTATUS,
+    UNICODE_STRING, WAIT_FAILED, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY};
-use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE, GetDriveTypeW, GetLogicalDrives,
+    OPEN_EXISTING, WriteFile,
+};
 use windows::Win32::System::Com::{
     CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
     CoInitializeEx, CoTaskMemFree, CoUninitialize, IConnectionPointContainer, IDispatch_Impl,
     IServiceProvider,
 };
 use windows::Win32::System::Com::{DISPATCH_FLAGS, DISPPARAMS, EXCEPINFO, ITypeInfo};
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_STREAM};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentThreadId, GetExitCodeProcess, GetProcessTimes, INFINITE,
-    OpenProcess, OpenProcessToken, PROCESS_BASIC_INFORMATION, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetExitCodeProcess,
+    GetProcessTimes, INFINITE, OpenProcess, OpenProcessToken, PROCESS_BASIC_INFORMATION,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, RegisterWaitForSingleObject, TerminateProcess, UnregisterWaitEx,
     WT_EXECUTEONLYONCE, WaitForSingleObject,
 };
@@ -164,6 +168,7 @@ pub fn note_folder_request() {
 /// keeps opening folders on it, none is taken over or opened in Arke.
 pub fn hand_drive_to_explorer(root: &Path) {
     HANDOFF.lock().add(root, Instant::now());
+    notify_magicdeck_bypass("drive", root);
 }
 
 /// Whether `path` is on a drive handed to File Explorer ([`hand_drive_to_explorer`]); asking
@@ -181,6 +186,7 @@ pub(crate) fn note_reveal(path: &Path, select: bool) {
         return;
     }
     BYPASS.lock().add(path, select, Instant::now());
+    notify_magicdeck_bypass(if select { "select" } else { "open" }, path);
 }
 
 /// The user opens the archive `path` with a program picked in Arke, which may be File Explorer:
@@ -189,7 +195,59 @@ pub fn note_archive_opened(path: &Path) {
     if let Some(place) = arke_core::archive_path::ArchivePath::new(path, "") {
         BYPASS.lock().add(&place.to_path(), false, Instant::now());
     }
+    notify_magicdeck_bypass("open", path);
 }
+
+/// Formats one line for MagicDeck's external Explorer-bypass pipe (`kind\tpath\n`).
+fn format_magicdeck_bypass_line(kind: &str, path: &Path) -> String {
+    let clean = path.to_string_lossy().replace(['\t', '\r', '\n'], " ");
+    format!("{kind}\t{clean}\n")
+}
+
+/// Named pipe used by MagicDeck's optional cold-start watcher for the current user session.
+#[cfg(not(test))]
+fn magicdeck_bypass_pipe_name(session: u32, user: &str) -> Vec<u16> {
+    format!(r"\\.\pipe\MagicDeck.ArkeBypass.{session}.{user}")
+        .encode_utf16()
+        .chain([0])
+        .collect()
+}
+
+/// Notifies MagicDeck's optional external watcher to leave `path` to File Explorer.
+/// Returns immediately if the pipe does not exist (MagicDeck not running or feature off).
+#[cfg(not(test))]
+fn notify_magicdeck_bypass(kind: &str, path: &Path) {
+    let mut session = 0u32;
+    // SAFETY: returns this process's id.
+    let pid = unsafe { GetCurrentProcessId() };
+    // SAFETY: valid out pointer; session stays 0 on failure.
+    let _ = unsafe { ProcessIdToSessionId(pid, &raw mut session) };
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    let name = magicdeck_bypass_pipe_name(session, &user);
+    // SAFETY: `name` is a valid NUL-terminated UTF-16 string for the duration of the call.
+    let Ok(handle) = (unsafe {
+        CreateFileW(
+            PCWSTR(name.as_ptr()),
+            GENERIC_WRITE.0,
+            FILE_SHARE_MODE(0),
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+    }) else {
+        return;
+    };
+    let line = format_magicdeck_bypass_line(kind, path);
+    let mut written = 0u32;
+    // SAFETY: `handle` is open for write and `line` is valid for the duration of the call.
+    let _ = unsafe { WriteFile(handle, Some(line.as_bytes()), Some(&raw mut written), None) };
+    // SAFETY: this function owns `handle` and closes it once.
+    let _ = unsafe { CloseHandle(handle) };
+}
+
+#[cfg(test)]
+fn notify_magicdeck_bypass(_kind: &str, _path: &Path) {}
 
 /// The running watcher; dropping it (or [`Watcher::stop`]) ends the thread.
 pub struct Watcher {
@@ -3319,5 +3377,11 @@ mod tests {
             "launcher of an integrity level Arke can't read, counted as above, started by a \
              program Arke can't name; Arke would have taken its folder, leaving it"
         );
+    }
+
+    #[test]
+    fn magicdeck_bypass_line_sanitizes_delimiters() {
+        let line = format_magicdeck_bypass_line("select", Path::new("D:\\a\tb\nc.txt"));
+        assert_eq!(line, "select\tD:\\a b c.txt\n");
     }
 }

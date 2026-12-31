@@ -32,9 +32,6 @@ pub(crate) struct Handler {
     /// Where the machine-wide class's jobs go when the setting changes (#451, #629); only the
     /// resident Arke has them.
     machine_jobs: Option<flume::Sender<machine_class::Job>>,
-    /// Whether the shell folder handler may stay registered after quitting (installed, non-portable
-    /// copy on Windows).
-    can_cold_start: bool,
 }
 
 impl Handler {
@@ -48,14 +45,11 @@ impl Handler {
         }
         let exe = crate::paths::own_exe().ok()?;
         let dir = settings_dir()?;
-        Some(
-            Self::new(
-                Arc::new(super::registry::UserRegistry),
-                Arc::new(FileBackup(dir.join(folder_handler::BACKUP_FILE))),
-                exe,
-            )
-            .with_cold_start(can_cold_start()),
-        )
+        Some(Self::new(
+            Arc::new(super::registry::UserRegistry),
+            Arc::new(FileBackup(dir.join(folder_handler::BACKUP_FILE))),
+            exe,
+        ))
     }
 
     pub(crate) fn new(
@@ -69,14 +63,7 @@ impl Handler {
             exe,
             com_check: None,
             machine_jobs: None,
-            can_cold_start: false,
         }
-    }
-
-    /// Allows keeping the registration after quitting when cold-start takeover is on.
-    pub(crate) fn with_cold_start(mut self, allowed: bool) -> Self {
-        self.can_cold_start = allowed;
-        self
     }
 
     /// Lets `check` decide whether the folder verbs use COM each time the handler is registered.
@@ -305,7 +292,6 @@ pub(crate) fn follow_setting(
     handler: Handler,
     cx: &mut App,
 ) -> Wishes {
-    let can_cold = handler.can_cold_start;
     let (tx, rx) = flume::unbounded::<Wish>();
     crate::platform::spawn_thread("folder-handler", move || run(handler, &rx));
     let wishes = Wishes(tx.clone());
@@ -315,11 +301,10 @@ pub(crate) fn follow_setting(
         if !store.loaded {
             return;
         }
-        // Not registered while Arke doesn't stay in the background to answer (unless cold-start
-        // takeover is enabled on an installed copy), whatever the user chose; the choice is kept
-        // and registers again when it is back on (#2233).
+        // Not registered while Arke doesn't stay in the background to answer, whatever the user
+        // chose; the choice is kept and registers again when it is back on (#2233).
         let wanted = (
-            store.settings.folders_registered(can_cold),
+            store.settings.folders_open_in_arke(),
             store.settings.win_e_opens_arke,
         );
         if applied.replace(wanted) != Some(wanted) {
@@ -438,13 +423,6 @@ pub(crate) fn follow_registration(store: &Entity<SettingsStore>, resident: bool,
         move |moved| follows.moved(moved.to_path_buf()),
     );
     cx.set_global(wishes);
-}
-
-/// Whether this copy keeps its folder registration after quitting (installed and not portable),
-/// so cold-start folder opening can work with `keep_running` off.
-pub(crate) fn can_cold_start() -> bool {
-    !crate::paths::is_portable()
-        && (crate::update::installed_by_setup() || crate::update::package_manager().is_some())
 }
 
 /// Whether a copy of Arke gives folders back to File Explorer when it quits ([`give_back_on_quit`]):
@@ -813,53 +791,6 @@ mod tests {
 
         change(cx, |st| st.keep_running = true);
         wait_for(cx, "registered again", || backup.load().unwrap().is_some());
-    }
-
-    #[gpui::test]
-    fn cold_start_keeps_registration_only_when_allowed(cx: &mut TestAppContext) {
-        let reg = Arc::new(MemoryRegistry::default());
-        let backup = Arc::new(MemoryBackup::default());
-        reg.put(DIR_CMD, "", r#""D:\Other\fm.exe" "%1""#);
-        let before = reg.snapshot();
-        let store = cx.update(|cx| {
-            let store = SettingsStore::global(cx);
-            store.update(cx, SettingsStore::mark_loaded);
-            follow_setting(
-                &store,
-                Handler::new(
-                    Arc::clone(&reg) as Arc<dyn Registry>,
-                    Arc::clone(&backup) as Arc<dyn BackupStore>,
-                    PathBuf::from(r"C:\Apps\Arke\arke.exe"),
-                )
-                .with_cold_start(true),
-                cx,
-            );
-            store
-        });
-        cx.update(|cx| {
-            store.update(cx, |s, cx| {
-                s.update(|st| st.set_cold_start_takeover(true), cx);
-            });
-        });
-        wait_for(cx, "registered for cold start", || {
-            backup.load().unwrap().is_some()
-        });
-
-        cx.update(|cx| {
-            store.update(cx, |s, cx| {
-                s.update(
-                    |st| {
-                        st.cold_start_takeover = false;
-                        st.keep_running = false;
-                    },
-                    cx,
-                );
-            });
-        });
-        wait_for(cx, "restored without cold start", || {
-            backup.load().unwrap().is_none()
-        });
-        assert_eq!(reg.snapshot(), before);
     }
 
     /// The resident Arke's check decides whether the folder verbs call it over COM, both ways;

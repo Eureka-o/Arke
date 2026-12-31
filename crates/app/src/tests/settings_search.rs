@@ -197,7 +197,6 @@ const START_MENU: &str = if cfg!(windows) {
 const WINDOWS_ONLY: &[&str] = &[
     "settings.fast_copy",
     "settings.fast_recycle",
-    "settings.cold_start_takeover",
     "settings.win_e",
 ];
 
@@ -316,7 +315,6 @@ fn every_page_is_searched(cx: &mut TestAppContext) {
             9,
             &[
                 "settings.takeover",
-                "settings.cold_start_takeover",
                 "settings.win_e",
                 START_MENU,
                 "settings.external_preview",
