@@ -207,10 +207,7 @@ fn format_magicdeck_bypass_line(kind: &str, path: &Path) -> String {
 /// Named pipe used by MagicDeck's optional cold-start watcher for the current user session.
 #[cfg(not(test))]
 fn magicdeck_bypass_pipe_name(session: u32, user: &str) -> Vec<u16> {
-    format!(r"\\.\pipe\MagicDeck.ArkeBypass.{session}.{user}")
-        .encode_utf16()
-        .chain([0])
-        .collect()
+    arke_core::wide(format!(r"\\.\pipe\MagicDeck.ArkeBypass.{session}.{user}"))
 }
 
 /// Notifies MagicDeck's optional external watcher to leave `path` to File Explorer.
